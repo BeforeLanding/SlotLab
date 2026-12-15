@@ -1,0 +1,23 @@
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: slotlab-mysql
+    environment:
+      MYSQL_DATABASE: slotlab
+      MYSQL_USER: slotlab
+      MYSQL_PASSWORD: slotlab_dev_password
+      MYSQL_ROOT_PASSWORD: slotlab_root_password
+      TZ: UTC
+    command:
+      - --default-time-zone=+00:00
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --transaction-isolation=READ-COMMITTED
+      - --innodb-lock-wait-timeout=5
+    ports:
+      - "3306:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uslotlab", "-pslotlab_dev_password"]
+      interval: 5s
+      timeout: 3s
+      retries: 20

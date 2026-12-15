@@ -1,0 +1,17 @@
+# Build & IDE
+target/
+!.mvn/wrapper/maven-wrapper.jar
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local secrets & runtime scratch
+.env
+.env.local
+*.log
+tmp/
+
+# Keep reports/ structure versionable, ignore temporary raw dumps if marked scratch
+reports/**/scratch/

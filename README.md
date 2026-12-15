@@ -1,0 +1,22 @@
+# SlotLab — 共享 GPU 机时预约服务
+
+SlotLab 是一个面向实验室模拟排班场景的 **Java 21 / Spring Boot 3 / MySQL 8.4** 后端个人项目，聚焦**单卡连续时段建模、跨池配额与并发互斥、暂占到期回收、锁粒度对照压测与故障恢复**。
+
+## 当前进度
+
+- **当前阶段**：`M0`（环境基线、上游审查与项目章程初始化）
+- **状态说明**：已完成项目章程（`specs/`）、上游分析（`docs/origin.md`）与最小 Maven/Spring Boot 工程骨架；业务表迁移、预约接口与压测报告待自 `M1` 起按功能分支逐步交付。
+
+## 文档导航
+
+- 仓库开发规范与红线：[AGENTS.md](AGENTS.md)
+- 项目章程：
+  - [specs/mission.md](specs/mission.md)（目标、范围边界与 90 秒演示主线）
+  - [specs/tech-stack.md](specs/tech-stack.md)（技术栈与数据库/事务/时间约定）
+  - [specs/roadmap.md](specs/roadmap.md)（M0–M5 阶段规划、测试编号与缩减顺序）
+- 上游参考与差异说明：[docs/origin.md](docs/origin.md)
+- 变更记录：[CHANGELOG.md](CHANGELOG.md)
+
+## 来源说明
+
+我参考了 [cs001020/hmdp](https://github.com/cs001020/hmdp)（提交 `b9026b6`）的 Redis 实战代码，分析了异步受理与数据库提交之间的失败窗口。本项目独立实现，以共享 GPU 机时预约重新设计资源模型、约束与写入流程；原仓库分析及关键差异见 [docs/origin.md](docs/origin.md)。
