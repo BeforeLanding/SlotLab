@@ -39,6 +39,16 @@
         </constructor>
     </resultMap>
 
+    <resultMap id="ExpiryFailureRowMap" type="dev.slotlab.booking.mapper.ExpiryFailureRow">
+        <constructor>
+            <idArg column="reservation_id" javaType="_long"/>
+            <arg column="attempts" javaType="_int"/>
+            <arg column="retry_at" javaType="java.time.Instant"/>
+            <arg column="last_code" javaType="java.lang.String"/>
+            <arg column="updated_at" javaType="java.time.Instant"/>
+        </constructor>
+    </resultMap>
+
     <select id="findMemberEnabled" resultType="java.lang.Boolean">
         SELECT enabled
         FROM lab_member
@@ -155,6 +165,18 @@
 
     <delete id="deleteSlotClaimsByReservationId">
         DELETE FROM slot_claim
+        WHERE reservation_id = #{reservationId}
+    </delete>
+
+    <select id="lockExpiryFailureForUpdate" resultMap="ExpiryFailureRowMap">
+        SELECT reservation_id, attempts, retry_at, last_code, updated_at
+        FROM expiry_failure
+        WHERE reservation_id = #{reservationId}
+        FOR UPDATE
+    </select>
+
+    <delete id="deleteExpiryFailure">
+        DELETE FROM expiry_failure
         WHERE reservation_id = #{reservationId}
     </delete>
 
