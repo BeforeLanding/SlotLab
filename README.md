@@ -4,8 +4,21 @@ SlotLab 是一个面向实验室模拟排班场景的 **Java 21 / Spring Boot 3 
 
 ## 当前进度
 
-- **当前阶段**：`M0`（环境基线、上游审查与项目章程初始化）
-- **状态说明**：已完成项目章程（`specs/`）、上游分析（`docs/origin.md`）与最小 Maven/Spring Boot 工程骨架；业务表迁移、预约接口与压测报告待自 `M1` 起按功能分支逐步交付。
+- **已完成**：
+  - `M0`：项目章程（`specs/`）、上游审查（`docs/origin.md`）与 Java 21 / Spring Boot 3 基线
+  - `M1`：核心预约 V1（池级锁）、Flyway `V001__booking.sql`、5 个核心 REST 接口、到期优先提交释放、演示认证开关与 28 项单元/MySQL 8.4 双实例集成测试（`T01–T05`、`T11–T12`）
+- **下一阶段**：`M2`（共享受控时钟游标到期回收、`expiry_failure` 退避隔离、`T06–T10`、对账 SQL A–C 与 10 万条 `ix_due` 执行计划对照）
+
+## 本地测试命令
+
+```powershell
+# 仅跑单元测试（无需 Docker）
+mvn -o test
+
+# 跑全量单元测试 + 真实 MySQL 8.4 Testcontainers 集成与双实例并发测试（Windows Docker Desktop）
+$env:DOCKER_HOST='npipe:////./pipe/dockerDesktopLinuxEngine'
+mvn -o test "-Dapi.version=1.44" "-Dtest=*Test,*IT"
+```
 
 ## 文档导航
 
