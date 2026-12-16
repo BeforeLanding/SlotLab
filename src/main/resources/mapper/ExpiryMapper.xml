@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="dev.slotlab.expiry.mapper.ExpiryMapper">
+
+    <resultMap id="ExpiryCandidateMap" type="dev.slotlab.expiry.mapper.ExpiryCandidate">
+        <constructor>
+            <idArg column="id" javaType="_long"/>
+            <arg column="expires_at" javaType="java.time.Instant"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="ExpiryBacklogSnapshotMap" type="dev.slotlab.expiry.mapper.ExpiryBacklogSnapshot">
+        <constructor>
+            <arg column="overdue_count" javaType="_long"/>
+            <arg column="quarantined_count" javaType="_long"/>
+            <arg column="oldest_expires_at" javaType="java.time.Instant"/>
+        </constructor>
+    </resultMap>
+
+    <select id="findDueCandidates" resultMap="ExpiryCandidateMap">
+        SELECT r.id, r.expires_at
+        FROM reservation r
+        WHERE r.status = 'HELD'
+          AND r.expires_at &lt;= #{cutoff}
+          AND NOT EXISTS (
+            SELECT 1
+            FROM expiry_failure f
+            WHERE f.reservation_id = r.id
+              AND (f.retry_at IS NULL OR f.retry_at &gt; #{cutoff})
+          )
+        <if test="lastExp != null and lastId != null">
+          AND (
+            r.expires_at &gt; #{lastExp}
+            OR (r.expires_at = #{lastExp} AND r.id &gt; #{lastId})
+          )
+        </if>
+        ORDER BY r.expires_at ASC, r.id ASC
+        LIMIT #{limit}
+    </select>
+
+    <insert id="insertExpiryFailure">
+        INSERT INTO expiry_failure (reservation_id, attempts, retry_at, last_code, updated_at)
+        VALUES (#{reservationId}, #{attempts}, #{retryAt}, #{lastCode}, #{updatedAt})
+    </insert>
+
+    <update id="updateExpiryFailure">
+        UPDATE expiry_failure
+        SET attempts = #{attempts},
+            retry_at = #{retryAt},
+            last_code = #{lastCode},
+            updated_at = #{updatedAt}
+        WHERE reservation_id = #{reservationId}
+    </update>
+
+    <select id="findBacklogSnapshot" resultMap="ExpiryBacklogSnapshotMap">
+        SELECT
+            COUNT(*) AS overdue_count,
+            COALESCE(SUM(CASE WHEN f.reservation_id IS NOT NULL AND f.retry_at IS NULL THEN 1 ELSE 0 END), 0) AS quarantined_count,
+            MIN(r.expires_at) AS oldest_expires_at
+        FROM reservation r
+        LEFT JOIN expiry_failure f ON f.reservation_id = r.id
+        WHERE r.status = 'HELD'
+          AND r.expires_at &lt;= #{now}
+    </select>
+
+</mapper>

@@ -47,7 +47,8 @@ class DualInstanceExpiryRaceIT extends MySqlIntegrationTestBase {
                         "--spring.datasource.url=" + jdbcUrl,
                         "--spring.datasource.username=" + MYSQL.getUsername(),
                         "--spring.datasource.password=" + MYSQL.getPassword(),
-                        "--slotlab.auth.demo-fixture-enabled=true"
+                        "--slotlab.auth.demo-fixture-enabled=true",
+                        "--slotlab.expiry.scheduler-enabled=false"
                 );
     }
 

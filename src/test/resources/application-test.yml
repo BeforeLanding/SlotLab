@@ -1,3 +1,5 @@
 slotlab:
   auth:
     demo-fixture-enabled: true
+  expiry:
+    scheduler-enabled: false
