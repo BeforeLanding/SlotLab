@@ -38,3 +38,10 @@
 4. **指标与日志红线**：
    - 结构化日志保留 `traceId, reservationId, eventId, attempt, oldStatus, newStatus, reason, elapsedMs`；绝不打印 Token 与完整请求键。
    - Micrometer 标签仅允许低基数枚举（如 `strategy, operation, outcome`），严禁将 `userId / reservationId / idemKey` 放入指标标签。
+
+## 4. M1 合并后重规划沉淀（P09 跨阶段经验）
+
+1. **Windows Testcontainers + Docker Desktop 29.x 运行参数**：运行 `*IT` 集成测试需设置 `DOCKER_HOST=npipe:////./pipe/dockerDesktopLinuxEngine` 与 Maven 参数 `"-Dapi.version=1.44"`。
+2. **测试配置防覆盖与演示认证门禁**：禁止在 `src/test/resources/` 放置 `application.yml`（会整体覆盖主配置导致 MyBatis 映射丢失），测试配置统一放 `application-test.yml` 并由 `@ActiveProfiles("test")` 激活；演示认证 `slotlab.auth.demo-fixture-enabled` 默认 `false`，仅 `local`/`test` 开启。
+3. **MyBatis 原始类型与 UTC 映射**：MyBatis XML `<constructor>` 映射 Java 原始类型必须使用 `_long` / `_int` 别名；所有 `Instant` 列统一由 `UtcInstantTypeHandler` 按 `ZoneOffset.UTC` 读写 `LocalDateTime`，规避宿主 JVM `+08:00` 默认时区漂移。
+4. **MySQL 8.4 实测兼容备注**：`CHECK` 约束违例错误码 `3819` 在 Spring 中可能包装为 `UncategorizedSQLException`，断言应检查根因 `SQLException.getErrorCode() == 3819`；Spring Boot 3.4.4 附带的 Flyway 会输出 MySQL 8.4 兼容告警，但实测空库迁移与约束验证均通过。
