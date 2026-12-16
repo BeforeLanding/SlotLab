@@ -9,11 +9,13 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.InstanceOfAssertFactories.type;
 
 @SpringBootTest
 class BookingSchemaIT extends MySqlIntegrationTestBase {
@@ -43,19 +45,21 @@ class BookingSchemaIT extends MySqlIntegrationTestBase {
         LocalDateTime expires = LocalDateTime.of(2027, 1, 6, 1, 5, 0);
         LocalDateTime start = LocalDateTime.of(2027, 1, 6, 2, 0, 0);
 
-        // CHECK violation: n_slots = 7
+        // Assert the MySQL error because Spring can leave CHECK violations uncategorized.
         assertThatThrownBy(() -> jdbc.update("""
                 INSERT INTO reservation (user_id, pool_id, card_id, service_day, start_slot, n_slots, start_at, idem_key, status, expires_at, created_at)
                 VALUES (101, 2, 21, '2027-01-06', 4, 7, ?, 'bad-slots', 'HELD', ?, ?)
                 """, start, expires, created))
-                .isInstanceOf(DataIntegrityViolationException.class);
+                .rootCause().asInstanceOf(type(SQLException.class))
+                .extracting(SQLException::getErrorCode).isEqualTo(3819);
 
         // CHECK violation: expires_at >= start_at
         assertThatThrownBy(() -> jdbc.update("""
                 INSERT INTO reservation (user_id, pool_id, card_id, service_day, start_slot, n_slots, start_at, idem_key, status, expires_at, created_at)
                 VALUES (101, 2, 21, '2027-01-06', 4, 2, ?, 'bad-time', 'HELD', ?, ?)
                 """, start, start, created))
-                .isInstanceOf(DataIntegrityViolationException.class);
+                .rootCause().asInstanceOf(type(SQLException.class))
+                .extracting(SQLException::getErrorCode).isEqualTo(3819);
 
         // Valid reservation + case-sensitive ascii_bin idem_key allows 'KeyA' and 'keya' separately
         jdbc.update("""
