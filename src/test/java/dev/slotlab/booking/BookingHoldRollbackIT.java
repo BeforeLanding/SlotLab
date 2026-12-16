@@ -21,7 +21,10 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.reset;
 
 @SpringBootTest
@@ -55,7 +58,6 @@ class BookingHoldRollbackIT extends MySqlIntegrationTestBase {
         doAnswer(invocation -> {
             List<SlotClaimRow> claims = invocation.getArgument(0);
             assertThat(claims).hasSize(2);
-            // Actually insert the first slot in the same transaction, then fail on the second slot
             int firstInserted = bookingMapper.batchInsertSlotClaims(List.of(claims.get(0)));
             assertThat(firstInserted).isEqualTo(1);
             throw new RuntimeException("Simulated failure on second slot insert");
@@ -76,7 +78,6 @@ class BookingHoldRollbackIT extends MySqlIntegrationTestBase {
     void t05RollsBackWhenAffectedSlotClaimRowCountDoesNotMatchRequestedSlots() {
         doAnswer(invocation -> {
             List<SlotClaimRow> claims = invocation.getArgument(0);
-            // Insert only 1 of 2 rows and return 1 -> BookingService must reject short count and rollback
             return bookingMapper.batchInsertSlotClaims(List.of(claims.get(0)));
         }).when(slotClaimWriter).insertAll(anyList());
 
@@ -89,5 +90,49 @@ class BookingHoldRollbackIT extends MySqlIntegrationTestBase {
 
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM reservation", Integer.class)).isZero();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM slot_claim", Integer.class)).isZero();
+    }
+
+    @Test
+    void t05CancelRollsBackStatusAndRetainsSlotsWhenDeleteFails() {
+        BookingService.HoldResult created = bookingService.hold(
+                101L,
+                IdempotencyKey.of("t05-cancel-ex"),
+                new BookingService.HoldRequest(2L, "2027-01-06T10:00:00+08:00", 60)
+        );
+        long resId = created.reservation().id();
+
+        doThrow(new RuntimeException("Simulated delete failure"))
+                .when(slotClaimWriter).deleteByReservationId(resId);
+
+        assertThatThrownBy(() -> bookingService.cancel(101L, resId))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("Simulated delete failure");
+
+        assertThat(jdbc.queryForObject("SELECT status FROM reservation WHERE id = ?", String.class, resId))
+                .isEqualTo("HELD");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM slot_claim WHERE reservation_id = ?", Integer.class, resId))
+                .isEqualTo(2);
+    }
+
+    @Test
+    void t05CancelRollsBackWhenDeletedSlotCountDoesNotMatchReservationSlots() {
+        BookingService.HoldResult created = bookingService.hold(
+                101L,
+                IdempotencyKey.of("t05-cancel-short"),
+                new BookingService.HoldRequest(2L, "2027-01-06T10:00:00+08:00", 60)
+        );
+        long resId = created.reservation().id();
+        bookingService.confirm(101L, resId);
+
+        doReturn(1).when(slotClaimWriter).deleteByReservationId(anyLong());
+
+        assertThatThrownBy(() -> bookingService.cancel(101L, resId))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Expected 2 slot_claim rows deleted on cancel, got 1");
+
+        assertThat(jdbc.queryForObject("SELECT status FROM reservation WHERE id = ?", String.class, resId))
+                .isEqualTo("CONFIRMED");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM slot_claim WHERE reservation_id = ?", Integer.class, resId))
+                .isEqualTo(2);
     }
 }

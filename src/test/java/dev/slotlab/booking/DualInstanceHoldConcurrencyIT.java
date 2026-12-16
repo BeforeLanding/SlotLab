@@ -51,7 +51,8 @@ class DualInstanceHoldConcurrencyIT extends MySqlIntegrationTestBase {
                         "--spring.datasource.url=" + jdbcUrl,
                         "--spring.datasource.username=" + MYSQL.getUsername(),
                         "--spring.datasource.password=" + MYSQL.getPassword(),
-                        "--spring.datasource.hikari.maximum-pool-size=12"
+                        "--spring.datasource.hikari.maximum-pool-size=12",
+                        "--slotlab.auth.demo-fixture-enabled=true"
                 );
     }
 

@@ -32,7 +32,8 @@
 - 仅允许预约从 `now` 对应实验室当地自然日起连续 7 个自然日内（`[today, today + 6]`）且已在 `pool_day` 排班的日期；创建时必须满足 `now + 10min <= start_at`。
 
 ### 2.2 成员资格、配额与互斥
-- 请求必须携带有效成员凭证（M1 认证夹具：`Authorization: Bearer member-<id>`，解析为 `user_id` 后查 `lab_member` 核验存在且 `enabled = true`）。未带或格式非法返回 `401`；成员不存在或 `enabled = false` 时创建返回 `403 MEMBER_DISABLED`。
+- 演示认证夹具（`Authorization: Bearer member-<id>`）默认关闭（`slotlab.auth.demo-fixture-enabled=false`），仅在本地演示（`local`）与测试（`test`）profile 显式开启；关闭或未带/格式非法令牌统一返回 `401 UNAUTHORIZED`。
+- 全部 5 个接口（`calendar`、`hold`、`get`、`confirm`、`cancel`）均校验 `lab_member` 存在且 `enabled = true`，否则返回 `403 MEMBER_DISABLED`（写事务内在锁 `lab_member FOR UPDATE` 后再次权威核验）。
 - 每位成员每个 `service_day` 跨所有池最多占用 `8` 格（`HELD` 与 `CONFIRMED` 均计入，`CANCELLED` 与 `EXPIRED` 释放后不计）。
 - 同一成员同一 `service_day` 的同一 `slot_no` 跨池最多占用 1 张卡。
 - 仅 `card_day` 中存在 `(pool_id, service_day, card_id)` 排班行的卡参与分配。

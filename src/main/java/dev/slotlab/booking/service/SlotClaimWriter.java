@@ -18,4 +18,8 @@ public class SlotClaimWriter {
     public int insertAll(List<SlotClaimRow> claims) {
         return bookingMapper.batchInsertSlotClaims(claims);
     }
+
+    public int deleteByReservationId(long reservationId) {
+        return bookingMapper.deleteSlotClaimsByReservationId(reservationId);
+    }
 }

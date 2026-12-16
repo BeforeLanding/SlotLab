@@ -29,6 +29,10 @@ management:
     health:
       show-details: when_authorized
 
+slotlab:
+  auth:
+    demo-fixture-enabled: false
+
 logging:
   pattern:
     console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %-5level [%thread] %logger{36} traceId=%X{traceId:-} - %msg%n"

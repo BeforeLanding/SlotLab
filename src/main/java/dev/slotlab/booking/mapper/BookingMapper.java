@@ -4,11 +4,14 @@ import dev.slotlab.booking.domain.ReservationRecord;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 
 @Mapper
 public interface BookingMapper {
+
+    Boolean findMemberEnabled(@Param("userId") long userId);
 
     Boolean lockMemberEnabledForUpdate(@Param("userId") long userId);
 
@@ -25,4 +28,16 @@ public interface BookingMapper {
     int batchInsertSlotClaims(@Param("claims") List<SlotClaimRow> claims);
 
     ReservationRecord findReservationById(@Param("id") long id);
+
+    ReservationRoute findRouteById(@Param("id") long id);
+
+    ReservationRecord lockReservationForUpdate(@Param("id") long id);
+
+    int updateStatusToConfirmed(@Param("id") long id, @Param("userId") long userId, @Param("now") Instant now);
+
+    int updateStatusToExpired(@Param("id") long id, @Param("now") Instant now);
+
+    int updateStatusToCancelled(@Param("id") long id, @Param("userId") long userId, @Param("now") Instant now);
+
+    int deleteSlotClaimsByReservationId(@Param("reservationId") long reservationId);
 }

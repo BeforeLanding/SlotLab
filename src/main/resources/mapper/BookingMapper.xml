@@ -21,12 +21,29 @@
         </constructor>
     </resultMap>
 
+    <resultMap id="ReservationRouteMap" type="dev.slotlab.booking.mapper.ReservationRoute">
+        <constructor>
+            <idArg column="id" javaType="_long"/>
+            <arg column="user_id" javaType="_long"/>
+            <arg column="pool_id" javaType="_long"/>
+            <arg column="card_id" javaType="_long"/>
+            <arg column="service_day" javaType="java.time.LocalDate"/>
+            <arg column="n_slots" javaType="_int"/>
+        </constructor>
+    </resultMap>
+
     <resultMap id="CardSlotRowMap" type="dev.slotlab.booking.mapper.CardSlotRow">
         <constructor>
             <arg column="card_id" javaType="_long"/>
             <arg column="slot_no" javaType="java.lang.Integer"/>
         </constructor>
     </resultMap>
+
+    <select id="findMemberEnabled" resultType="java.lang.Boolean">
+        SELECT enabled
+        FROM lab_member
+        WHERE id = #{userId}
+    </select>
 
     <select id="lockMemberEnabledForUpdate" resultType="java.lang.Boolean">
         SELECT enabled
@@ -95,5 +112,50 @@
         FROM reservation
         WHERE id = #{id}
     </select>
+
+    <select id="findRouteById" resultMap="ReservationRouteMap">
+        SELECT id, user_id, pool_id, card_id, service_day, n_slots
+        FROM reservation
+        WHERE id = #{id}
+    </select>
+
+    <select id="lockReservationForUpdate" resultMap="ReservationRecordMap">
+        SELECT id, user_id, pool_id, card_id, service_day, start_slot, n_slots,
+               start_at, idem_key, status, expires_at, created_at
+        FROM reservation
+        WHERE id = #{id}
+        FOR UPDATE
+    </select>
+
+    <update id="updateStatusToConfirmed">
+        UPDATE reservation
+        SET status = 'CONFIRMED'
+        WHERE id = #{id}
+          AND user_id = #{userId}
+          AND status = 'HELD'
+          AND expires_at &gt; #{now}
+    </update>
+
+    <update id="updateStatusToExpired">
+        UPDATE reservation
+        SET status = 'EXPIRED'
+        WHERE id = #{id}
+          AND status = 'HELD'
+          AND expires_at &lt;= #{now}
+    </update>
+
+    <update id="updateStatusToCancelled">
+        UPDATE reservation
+        SET status = 'CANCELLED'
+        WHERE id = #{id}
+          AND user_id = #{userId}
+          AND start_at &gt; #{now}
+          AND (status = 'CONFIRMED' OR (status = 'HELD' AND expires_at &gt; #{now}))
+    </update>
+
+    <delete id="deleteSlotClaimsByReservationId">
+        DELETE FROM slot_claim
+        WHERE reservation_id = #{reservationId}
+    </delete>
 
 </mapper>

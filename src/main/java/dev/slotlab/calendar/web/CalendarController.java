@@ -30,7 +30,7 @@ public class CalendarController {
             @PathVariable("poolId") long poolId,
             @RequestParam("day") @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate day
     ) {
-        authResolver.resolveMemberId(authorization);
+        authResolver.resolveActiveMemberId(authorization);
         return calendarService.getPoolCalendar(poolId, day);
     }
 }
