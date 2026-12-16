@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="dev.slotlab.booking.mapper.BookingMapper">
+
+    <resultMap id="ReservationRecordMap" type="dev.slotlab.booking.domain.ReservationRecord">
+        <constructor>
+            <idArg column="id" javaType="_long"/>
+            <arg column="user_id" javaType="_long"/>
+            <arg column="pool_id" javaType="_long"/>
+            <arg column="card_id" javaType="_long"/>
+            <arg column="service_day" javaType="java.time.LocalDate"/>
+            <arg column="start_slot" javaType="_int"/>
+            <arg column="n_slots" javaType="_int"/>
+            <arg column="start_at" javaType="java.time.Instant"/>
+            <arg column="idem_key" javaType="java.lang.String"/>
+            <arg column="status" javaType="dev.slotlab.booking.domain.ReservationStatus"/>
+            <arg column="expires_at" javaType="java.time.Instant"/>
+            <arg column="created_at" javaType="java.time.Instant"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="CardSlotRowMap" type="dev.slotlab.booking.mapper.CardSlotRow">
+        <constructor>
+            <arg column="card_id" javaType="_long"/>
+            <arg column="slot_no" javaType="java.lang.Integer"/>
+        </constructor>
+    </resultMap>
+
+    <select id="lockMemberEnabledForUpdate" resultType="java.lang.Boolean">
+        SELECT enabled
+        FROM lab_member
+        WHERE id = #{userId}
+        FOR UPDATE
+    </select>
+
+    <select id="findReservationByIdemKey" resultMap="ReservationRecordMap">
+        SELECT id, user_id, pool_id, card_id, service_day, start_slot, n_slots,
+               start_at, idem_key, status, expires_at, created_at
+        FROM reservation
+        WHERE user_id = #{userId}
+          AND idem_key = #{idemKey}
+    </select>
+
+    <select id="lockPoolDayForUpdate" resultType="java.lang.Long">
+        SELECT pool_id
+        FROM pool_day
+        WHERE pool_id = #{poolId}
+          AND service_day = #{serviceDay}
+        FOR UPDATE
+    </select>
+
+    <select id="listMemberClaimedSlots" resultType="java.lang.Integer">
+        SELECT slot_no
+        FROM slot_claim
+        WHERE user_id = #{userId}
+          AND service_day = #{serviceDay}
+        ORDER BY slot_no ASC
+    </select>
+
+    <select id="listPoolCardSlots" resultMap="CardSlotRowMap">
+        SELECT cd.card_id, sc.slot_no
+        FROM card_day cd
+        LEFT JOIN slot_claim sc
+               ON sc.card_id = cd.card_id
+              AND sc.service_day = cd.service_day
+        WHERE cd.pool_id = #{poolId}
+          AND cd.service_day = #{serviceDay}
+        ORDER BY cd.card_id ASC, sc.slot_no ASC
+    </select>
+
+    <insert id="insertReservation" parameterType="dev.slotlab.booking.mapper.ReservationInsertParam"
+            useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO reservation (
+            user_id, pool_id, card_id, service_day, start_slot, n_slots,
+            start_at, idem_key, status, expires_at, created_at
+        ) VALUES (
+            #{userId}, #{poolId}, #{cardId}, #{serviceDay}, #{startSlot}, #{nSlots},
+            #{startAt}, #{idemKey}, #{status}, #{expiresAt}, #{createdAt}
+        )
+    </insert>
+
+    <insert id="batchInsertSlotClaims">
+        INSERT INTO slot_claim (card_id, service_day, slot_no, user_id, reservation_id)
+        VALUES
+        <foreach collection="claims" item="c" separator=",">
+            (#{c.cardId}, #{c.serviceDay}, #{c.slotNo}, #{c.userId}, #{c.reservationId})
+        </foreach>
+    </insert>
+
+    <select id="findReservationById" resultMap="ReservationRecordMap">
+        SELECT id, user_id, pool_id, card_id, service_day, start_slot, n_slots,
+               start_at, idem_key, status, expires_at, created_at
+        FROM reservation
+        WHERE id = #{id}
+    </select>
+
+</mapper>

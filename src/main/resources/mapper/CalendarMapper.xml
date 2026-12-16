@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="dev.slotlab.calendar.mapper.CalendarMapper">
+
+    <select id="existsPoolDay" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM pool_day
+            WHERE pool_id = #{poolId}
+              AND service_day = #{serviceDay}
+        )
+    </select>
+
+    <select id="listPoolCardSlots" resultMap="dev.slotlab.booking.mapper.BookingMapper.CardSlotRowMap">
+        SELECT cd.card_id, sc.slot_no
+        FROM card_day cd
+        LEFT JOIN slot_claim sc
+               ON sc.card_id = cd.card_id
+              AND sc.service_day = cd.service_day
+        WHERE cd.pool_id = #{poolId}
+          AND cd.service_day = #{serviceDay}
+        ORDER BY cd.card_id ASC, sc.slot_no ASC
+    </select>
+
+</mapper>
