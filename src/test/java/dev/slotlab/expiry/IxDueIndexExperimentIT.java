@@ -379,7 +379,7 @@ class IxDueIndexExperimentIT extends MySqlIntegrationTestBase {
             p1Lat[i] = (System.nanoTime() - t0) / 1_000_000.0;
         }
 
-        // Warmup + measure page 3 (deep cursor inside 250 tied-microsecond rows)
+        // Warmup + measure page 3 (deep cursor at end of page 2, entering the 250 tied-microsecond rows)
         List<Long> p3Ids = List.of();
         for (int i = 0; i < WARMUP_RUNS; i++) {
             p3Ids = fetchDeepPage(conn, page3Cursor).stream().map(CursorPoint::id).toList();
@@ -441,7 +441,7 @@ class IxDueIndexExperimentIT extends MySqlIntegrationTestBase {
                   - 历史终态（`CONFIRMED` 50%% / `EXPIRED` 30%% / `CANCELLED` 20%%）：`98,500` 条
                   - 未来未到期 `HELD`：`1,000` 条
                   - 逾期 `HELD`（`expires_at <= 2027-01-06 01:05:00`）：`500` 条（其中 `200` 条不同时刻、`250` 条同一微秒 `01:04:30.123456`、`50` 条存在 `expiry_failure` 退避/隔离记录）
-                - **测量口径**：每个查询预热 %d 次后连续测量 %d 次，报告最小/中位数（P50）/P95/最大值（单位：ms）；首页与第 3 页（深页游标落在 250 条同微秒区间内）两侧返回 ID 序列经断言完全一致。
+                - **测量口径**：每个查询预热 %d 次后连续测量 %d 次，报告最小/中位数（P50）/P95/最大值（单位：ms）；首页与第 3 页（第 3 页游标位于第 2 页末尾，第 3 页进入 250 条同微秒组）两侧返回 ID 序列经断言完全一致。
 
                 ## 2. 写入成本与查询延迟对照
 

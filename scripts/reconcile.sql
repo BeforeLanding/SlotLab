@@ -1,5 +1,7 @@
 -- SlotLab independent post-test / post-recovery reconciliation queries (MySQL 8.4)
 -- Expected result for Queries A, B, and C on a healthy database: 0 rows.
+-- Usage: set an explicit UTC cutoff in the same session before running Query D, e.g.:
+--   SET @reconcile_cutoff = '2027-01-06 01:05:00.000000';
 
 -- A. Every HELD/CONFIRMED reservation must own exact contiguous [start_slot, start_slot + n_slots - 1]
 --    claims; every CANCELLED/EXPIRED reservation must have 0 claims.
@@ -34,7 +36,7 @@ JOIN reservation b
 WHERE a.status IN ('HELD', 'CONFIRMED')
   AND b.status IN ('HELD', 'CONFIRMED');
 
--- D. Overdue backlog & quarantined count snapshot.
+-- D. Overdue backlog & quarantined count snapshot at explicit UTC @reconcile_cutoff.
 SELECT
     COUNT(*) AS overdue_held_count,
     COALESCE(SUM(CASE WHEN f.reservation_id IS NOT NULL AND f.retry_at IS NULL THEN 1 ELSE 0 END), 0) AS quarantined_count,
@@ -42,4 +44,4 @@ SELECT
 FROM reservation r
 LEFT JOIN expiry_failure f ON f.reservation_id = r.id
 WHERE r.status = 'HELD'
-  AND r.expires_at <= UTC_TIMESTAMP(6);
+  AND r.expires_at <= @reconcile_cutoff;

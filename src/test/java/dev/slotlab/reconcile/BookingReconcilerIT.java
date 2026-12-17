@@ -12,8 +12,20 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import javax.sql.DataSource;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -29,6 +41,9 @@ class BookingReconcilerIT extends MySqlIntegrationTestBase {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private DataSource dataSource;
 
     @Autowired
     private MutableTimeProvider clock;
@@ -161,5 +176,76 @@ class BookingReconcilerIT extends MySqlIntegrationTestBase {
         assertThat(report.isClean()).isFalse();
         assertThat(report.startAtMismatches()).hasSize(1);
         assertThat(report.startAtMismatches().get(0).reservationId()).isEqualTo(resId);
+    }
+
+    @Test
+    void standaloneReconcileSqlMatchesJavaReconcilerAtExplicitCutoff() throws Exception {
+        // Seed mix: 2 overdue HELD (1 quarantined, 1 normal) + 1 future HELD (created after +3min)
+        long overdueQuarantined = createHold(101L, "sql-overdue-q", "2027-01-06T10:00:00+08:00", 60);
+        long overdueNormal = createHold(102L, "sql-overdue-n", "2027-01-06T10:00:00+08:00", 60);
+
+        clock.advance(Duration.ofMinutes(3)); // 01:03:00Z -> expires at 01:08:00Z
+        createHold(103L, "sql-future", "2027-01-06T12:00:00+08:00", 60);
+
+        // Set fixed cutoff at 01:05:00Z: first 2 are overdue (expires_at=01:05:00Z), 3rd is future (01:08:00Z)
+        Instant cutoff = Instant.parse("2027-01-06T01:05:00Z");
+        clock.set(cutoff);
+        jdbc.update("""
+                INSERT INTO expiry_failure (reservation_id, attempts, retry_at, last_code, updated_at)
+                VALUES (?, 5, NULL, 'POISON', ?)
+                """, overdueQuarantined, LocalDateTime.ofInstant(cutoff, ZoneOffset.UTC));
+
+        BookingReconciler.ReconcileReport javaReport = reconciler.reconcile(cutoff);
+        assertThat(javaReport.isClean()).isTrue();
+        assertThat(javaReport.overdueHeldCount()).isEqualTo(2);
+        assertThat(javaReport.quarantinedCount()).isEqualTo(1);
+        assertThat(javaReport.oldestOverdueExpiresAt()).isEqualTo(cutoff);
+
+        // Parse and execute scripts/reconcile.sql with explicit @reconcile_cutoff on the same DB session
+        String rawSql = Files.readString(Path.of("scripts/reconcile.sql"), StandardCharsets.UTF_8);
+        assertThat(rawSql).contains("@reconcile_cutoff");
+        assertThat(rawSql).doesNotContain("UTC_TIMESTAMP");
+
+        List<String> statements = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        for (String line : rawSql.split("\\R")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty() || trimmed.startsWith("--")) {
+                continue;
+            }
+            current.append(line).append('\n');
+            if (trimmed.endsWith(";")) {
+                String stmt = current.toString().trim();
+                statements.add(stmt.substring(0, stmt.length() - 1));
+                current.setLength(0);
+            }
+        }
+        assertThat(statements).hasSize(4);
+
+        try (Connection conn = dataSource.getConnection()) {
+            try (PreparedStatement setVar = conn.prepareStatement("SET @reconcile_cutoff = ?")) {
+                setVar.setObject(1, LocalDateTime.ofInstant(cutoff, ZoneOffset.UTC));
+                setVar.execute();
+            }
+
+            // Queries A, B, C must return 0 rows
+            for (int i = 0; i < 3; i++) {
+                try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery(statements.get(i))) {
+                    assertThat(rs.next()).as("Query %d should return 0 rows", i).isFalse();
+                }
+            }
+
+            // Query D must match BookingReconciler's overdue, quarantined, and oldest expires_at exactly
+            try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery(statements.get(3))) {
+                assertThat(rs.next()).isTrue();
+                long sqlOverdue = rs.getLong("overdue_held_count");
+                long sqlQuarantined = rs.getLong("quarantined_count");
+                LocalDateTime sqlOldest = rs.getObject("oldest_overdue_expires_at", LocalDateTime.class);
+
+                assertThat(sqlOverdue).isEqualTo(javaReport.overdueHeldCount());
+                assertThat(sqlQuarantined).isEqualTo(javaReport.quarantinedCount());
+                assertThat(sqlOldest.toInstant(ZoneOffset.UTC)).isEqualTo(javaReport.oldestOverdueExpiresAt());
+            }
+        }
     }
 }
