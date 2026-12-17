@@ -6,8 +6,9 @@ SlotLab 是一个面向实验室模拟排班场景的 **Java 21 / Spring Boot 3 
 
 - **已完成**：
   - `M0`：项目章程（`specs/`）、上游审查（`docs/origin.md`）与 Java 21 / Spring Boot 3 基线
-  - `M1`：核心预约 V1（池级锁）、Flyway `V001__booking.sql`、5 个核心 REST 接口、到期优先提交释放、演示认证开关与 28 项单元/MySQL 8.4 双实例集成测试（`T01–T05`、`T11–T12`）
-- **下一阶段**：`M2`（共享受控时钟游标到期回收、`expiry_failure` 退避隔离、`T06–T10`、对账 SQL A–C 与 10 万条 `ix_due` 执行计划对照）
+  - `M1`：核心预约 V1（池级锁）、Flyway `V001__booking.sql`、5 个核心 REST 接口、到期优先提交释放与演示认证开关（`T01–T05`、`T11–T12`）
+  - `M2`：Flyway `V002__expiry_failure.sql`、微秒游标 `ExpiryWorker`（含 `scanCutoff` 防旧候选绕过与退避隔离）、独立对账（`scripts/reconcile.sql` + `BookingReconciler` 6 项脏数据反例）、10 万行 `ix_due` `EXPLAIN ANALYZE` 报告（[reports/m2-ix-due/ix-due-report.md](reports/m2-ix-due/ix-due-report.md)），全量 47 项单元/MySQL 8.4 双实例集成测试通过（`T01–T12`）
+- **下一阶段**：`M3`（V2 单卡排班锁 `card_day` + 重选重试、`T13` 锁后复查验证、Micrometer/Prometheus 阶段耗时与 MySQL `data_lock_waits` 采样、A/B/C k6 同负载并发压测）
 
 ## 本地测试命令
 
