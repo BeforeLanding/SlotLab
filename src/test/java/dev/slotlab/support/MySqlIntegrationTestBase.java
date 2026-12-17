@@ -41,6 +41,7 @@ public abstract class MySqlIntegrationTestBase {
     }
 
     protected static void resetAndSeedDefaultFixture(JdbcTemplate jdbc) {
+        jdbc.execute("DELETE FROM expiry_failure");
         jdbc.execute("DELETE FROM slot_claim");
         jdbc.execute("DELETE FROM reservation");
         jdbc.execute("DELETE FROM card_day");

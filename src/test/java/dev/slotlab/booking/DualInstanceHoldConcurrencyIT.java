@@ -52,7 +52,8 @@ class DualInstanceHoldConcurrencyIT extends MySqlIntegrationTestBase {
                         "--spring.datasource.username=" + MYSQL.getUsername(),
                         "--spring.datasource.password=" + MYSQL.getPassword(),
                         "--spring.datasource.hikari.maximum-pool-size=12",
-                        "--slotlab.auth.demo-fixture-enabled=true"
+                        "--slotlab.auth.demo-fixture-enabled=true",
+                        "--slotlab.expiry.scheduler-enabled=false"
                 );
     }
 
@@ -68,6 +69,7 @@ class DualInstanceHoldConcurrencyIT extends MySqlIntegrationTestBase {
             assertThat(port1).isNotEqualTo(port2);
 
             JdbcTemplate jdbc = app1.getBean(JdbcTemplate.class);
+            jdbc.execute("DELETE FROM expiry_failure");
             jdbc.execute("DELETE FROM slot_claim");
             jdbc.execute("DELETE FROM reservation");
             jdbc.execute("DELETE FROM card_day");

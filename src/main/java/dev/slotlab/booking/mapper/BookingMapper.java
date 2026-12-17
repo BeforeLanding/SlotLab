@@ -40,4 +40,8 @@ public interface BookingMapper {
     int updateStatusToCancelled(@Param("id") long id, @Param("userId") long userId, @Param("now") Instant now);
 
     int deleteSlotClaimsByReservationId(@Param("reservationId") long reservationId);
+
+    ExpiryFailureRow lockExpiryFailureForUpdate(@Param("reservationId") long reservationId);
+
+    int deleteExpiryFailure(@Param("reservationId") long reservationId);
 }

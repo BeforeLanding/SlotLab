@@ -9,6 +9,7 @@ import dev.slotlab.booking.domain.ReservationStatus;
 import dev.slotlab.booking.domain.SlotLabDomainException;
 import dev.slotlab.booking.domain.SlotWindow;
 import dev.slotlab.booking.mapper.BookingMapper;
+import dev.slotlab.booking.mapper.ExpiryFailureRow;
 import dev.slotlab.booking.mapper.ReservationInsertParam;
 import dev.slotlab.booking.mapper.ReservationRoute;
 import dev.slotlab.booking.mapper.SlotClaimRow;
@@ -263,6 +264,7 @@ public class BookingService {
             if (updated != 1) {
                 throw new IllegalStateException("Expected 1 reservation row confirmed, got " + updated);
             }
+            bookingMapper.deleteExpiryFailure(current.id());
             return new TransitionResult(withStatus(current, ReservationStatus.CONFIRMED), TransitionOutcome.OK);
         });
         if (result == null) {
@@ -336,10 +338,75 @@ public class BookingService {
                         "Expected " + current.nSlots() + " slot_claim rows deleted on cancel, got " + deleted
                 );
             }
+            bookingMapper.deleteExpiryFailure(current.id());
             return new TransitionResult(withStatus(current, ReservationStatus.CANCELLED), TransitionOutcome.OK);
         });
         if (result == null) {
             throw new IllegalStateException("Cancel transaction returned null");
+        }
+        return result;
+    }
+
+    public ExpireOutcome expireById(long reservationId, Instant scanCutoff) {
+        if (scanCutoff == null) {
+            throw new IllegalArgumentException("scanCutoff is required for automatic expiry");
+        }
+        return runExpire(reservationId, scanCutoff, false);
+    }
+
+    public ExpireOutcome replayExpireById(long reservationId) {
+        return runExpire(reservationId, null, true);
+    }
+
+    private ExpireOutcome runExpire(long reservationId, Instant scanCutoff, boolean bypassIsolation) {
+        long startNanos = System.nanoTime();
+        String outcome = "error";
+        try {
+            ReservationRoute route = bookingMapper.findRouteById(reservationId);
+            if (route == null) {
+                outcome = ExpireOutcome.NOT_FOUND.metricOutcome();
+                return ExpireOutcome.NOT_FOUND;
+            }
+            ExpireOutcome result = executeWithTransientLockRetry("expire", route.poolId(),
+                    () -> executeExpireAttempt(route, scanCutoff, bypassIsolation));
+            outcome = result.metricOutcome();
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+            log.info("booking.expire reservationId={} poolId={} bypassIsolation={} outcome={} elapsedMs={}",
+                    reservationId, route.poolId(), bypassIsolation, outcome, elapsedMs);
+            return result;
+        } finally {
+            recordTimer("expire", outcome, startNanos);
+        }
+    }
+
+    private ExpireOutcome executeExpireAttempt(ReservationRoute route, Instant scanCutoff, boolean bypassIsolation) {
+        ExpireOutcome result = readCommittedTx.execute(status -> {
+            // Global lock order: lab_member -> pool_day -> reservation -> expiry_failure
+            // Disabled members must still have expired holds released.
+            bookingMapper.lockMemberEnabledForUpdate(route.userId());
+            bookingMapper.lockPoolDayForUpdate(route.poolId(), route.serviceDay());
+            ReservationRecord current = bookingMapper.lockReservationForUpdate(route.id());
+            if (current == null) {
+                return ExpireOutcome.NOT_FOUND;
+            }
+            if (current.status() != ReservationStatus.HELD) {
+                return ExpireOutcome.SKIPPED;
+            }
+            if (!bypassIsolation) {
+                ExpiryFailureRow failure = bookingMapper.lockExpiryFailureForUpdate(current.id());
+                if (failure != null && (failure.retryAt() == null || failure.retryAt().isAfter(scanCutoff))) {
+                    return ExpireOutcome.SKIPPED_BACKOFF;
+                }
+            }
+            Instant now = timeProvider.now();
+            if (now.isBefore(current.expiresAt())) {
+                return ExpireOutcome.SKIPPED;
+            }
+            expireAndReleaseInTx(current, now);
+            return ExpireOutcome.EXPIRED;
+        });
+        if (result == null) {
+            throw new IllegalStateException("Expire transaction returned null");
         }
         return result;
     }
@@ -357,6 +424,7 @@ public class BookingService {
                     "Expected " + current.nSlots() + " slot_claim rows deleted on expire, got " + deleted
             );
         }
+        bookingMapper.deleteExpiryFailure(current.id());
         return withStatus(current, ReservationStatus.EXPIRED);
     }
 
@@ -489,5 +557,22 @@ public class BookingService {
     }
 
     public record TransitionResult(ReservationRecord reservation, TransitionOutcome outcome) {
+    }
+
+    public enum ExpireOutcome {
+        EXPIRED("expired"),
+        SKIPPED("skipped"),
+        SKIPPED_BACKOFF("skipped_backoff"),
+        NOT_FOUND("not_found");
+
+        private final String metricOutcome;
+
+        ExpireOutcome(String metricOutcome) {
+            this.metricOutcome = metricOutcome;
+        }
+
+        public String metricOutcome() {
+            return metricOutcome;
+        }
     }
 }

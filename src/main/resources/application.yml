@@ -32,6 +32,10 @@ management:
 slotlab:
   auth:
     demo-fixture-enabled: false
+  expiry:
+    scheduler-enabled: true
+    poll-interval-ms: 5000
+    page-size: 100
 
 logging:
   pattern:
