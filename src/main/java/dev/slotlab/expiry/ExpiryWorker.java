@@ -107,11 +107,10 @@ public class ExpiryWorker {
     public ExpiryRoundResult runOneRound(ExpiryScanObserver observer) {
         ExpiryScanObserver activeObserver = observer == null ? ExpiryScanObserver.NOOP : observer;
         if (!running.compareAndSet(false, true)) {
-            return new ExpiryRoundResult(timeProvider.now(), 0, 0, 0, 0, 0, 0, 0L, true);
+            return new ExpiryRoundResult(null, 0, 0, 0, 0, 0, 0, 0L, true);
         }
 
         long startNanos = System.nanoTime();
-        Instant cutoff = timeProvider.now();
         int pages = 0;
         int scanned = 0;
         int expired = 0;
@@ -120,6 +119,7 @@ public class ExpiryWorker {
         int failed = 0;
 
         try {
+            Instant cutoff = timeProvider.now();
             Instant lastExp = null;
             Long lastId = null;
 
@@ -234,10 +234,14 @@ public class ExpiryWorker {
             Instant nextRetryAt = computeNextRetryAt(now, newAttempts);
             String sanitizedCode = sanitizeCode(failureCode);
 
+            int affected;
             if (existing == null) {
-                expiryMapper.insertExpiryFailure(reservationId, newAttempts, nextRetryAt, sanitizedCode, now);
+                affected = expiryMapper.insertExpiryFailure(reservationId, newAttempts, nextRetryAt, sanitizedCode, now);
             } else {
-                expiryMapper.updateExpiryFailure(reservationId, newAttempts, nextRetryAt, sanitizedCode, now);
+                affected = expiryMapper.updateExpiryFailure(reservationId, newAttempts, nextRetryAt, sanitizedCode, now);
+            }
+            if (affected != 1) {
+                throw new IllegalStateException("Expected 1 expiry_failure row affected, got " + affected);
             }
 
             if (nextRetryAt == null) {
