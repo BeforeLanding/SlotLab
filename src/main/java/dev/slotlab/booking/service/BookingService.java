@@ -4,6 +4,7 @@ import dev.slotlab.booking.domain.CardAllocator;
 import dev.slotlab.booking.domain.CardAvailability;
 import dev.slotlab.booking.domain.CardAvailabilityAssembler;
 import dev.slotlab.booking.domain.IdempotencyKey;
+import dev.slotlab.booking.domain.LockStrategy;
 import dev.slotlab.booking.domain.ReservationRecord;
 import dev.slotlab.booking.domain.ReservationStatus;
 import dev.slotlab.booking.domain.SlotLabDomainException;
@@ -14,10 +15,13 @@ import dev.slotlab.booking.mapper.ReservationInsertParam;
 import dev.slotlab.booking.mapper.ReservationRoute;
 import dev.slotlab.booking.mapper.SlotClaimRow;
 import dev.slotlab.common.time.TimeProvider;
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.dao.PessimisticLockingFailureException;
@@ -34,7 +38,7 @@ import java.util.List;
 import java.util.OptionalLong;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Supplier;
+import java.util.function.IntFunction;
 
 @Service
 public class BookingService {
@@ -50,13 +54,17 @@ public class BookingService {
     private final SlotClaimWriter slotClaimWriter;
     private final TimeProvider timeProvider;
     private final MeterRegistry meterRegistry;
+    private final LockStrategy lockStrategy;
+    private final BookingAttemptObserver attemptObserver;
 
     public BookingService(
             PlatformTransactionManager transactionManager,
             BookingMapper bookingMapper,
             SlotClaimWriter slotClaimWriter,
             TimeProvider timeProvider,
-            MeterRegistry meterRegistry
+            MeterRegistry meterRegistry,
+            @Value("${slotlab.booking.lock-strategy:V1_POOL}") LockStrategy lockStrategy,
+            ObjectProvider<BookingAttemptObserver> attemptObserverProvider
     ) {
         this.readCommittedTx = new TransactionTemplate(transactionManager);
         this.readCommittedTx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -65,6 +73,12 @@ public class BookingService {
         this.slotClaimWriter = slotClaimWriter;
         this.timeProvider = timeProvider;
         this.meterRegistry = meterRegistry;
+        this.lockStrategy = lockStrategy;
+        this.attemptObserver = attemptObserverProvider.getIfAvailable(() -> BookingAttemptObserver.NOOP);
+    }
+
+    public LockStrategy lockStrategy() {
+        return lockStrategy;
     }
 
     public HoldResult hold(long userId, IdempotencyKey idemKey, HoldRequest request) {
@@ -77,9 +91,11 @@ public class BookingService {
 
         String outcome = "error";
         try {
-            HoldResult result = executeWithTransientLockRetry("hold", poolId, () -> {
+            HoldResult result = executeWithRetry("hold", poolId, attempt -> {
                 try {
-                    return executeHoldAttempt(userId, idemKey, poolId, window);
+                    return lockStrategy.isCardLevel()
+                            ? executeHoldAttemptV2(userId, idemKey, poolId, window, attempt)
+                            : executeHoldAttemptV1(userId, idemKey, poolId, window);
                 } catch (DuplicateKeyException ex) {
                     throw mapDuplicateKeyViolation(ex);
                 } catch (DataIntegrityViolationException ex) {
@@ -87,9 +103,12 @@ public class BookingService {
                 }
             });
             outcome = result.created() ? "created" : "replayed";
+            if (result.created()) {
+                recordCardAssigned(poolId, result.reservation().cardId());
+            }
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
-            log.info("booking.hold reservationId={} poolId={} outcome={} elapsedMs={}",
-                    result.reservation().id(), poolId, outcome, elapsedMs);
+            log.info("booking.hold strategy={} reservationId={} poolId={} cardId={} outcome={} elapsedMs={}",
+                    lockStrategy.metricTag(), result.reservation().id(), poolId, result.reservation().cardId(), outcome, elapsedMs);
             return result;
         } catch (SlotLabDomainException domainEx) {
             outcome = domainEx.httpStatus() == 503 ? "busy" : (domainEx.httpStatus() == 409 ? "conflict" : "rejected");
@@ -99,10 +118,12 @@ public class BookingService {
         }
     }
 
-    private HoldResult executeHoldAttempt(long userId, IdempotencyKey idemKey, long poolId, SlotWindow window) {
+    private HoldResult executeHoldAttemptV1(long userId, IdempotencyKey idemKey, long poolId, SlotWindow window) {
         HoldResult result = readCommittedTx.execute(status -> {
             // 1. Lock member row first (global DAG root) and verify eligibility
+            long tMember = System.nanoTime();
             Boolean enabled = bookingMapper.lockMemberEnabledForUpdate(userId);
+            recordStage("hold", "member_lock", tMember);
             if (!Boolean.TRUE.equals(enabled)) {
                 throw SlotLabDomainException.forbidden("MEMBER_DISABLED", "Member is not active");
             }
@@ -117,7 +138,9 @@ public class BookingService {
             }
 
             // 3. Lock pool_day row (V1 coarse schedule lock), fetch authoritative time, verify window
+            long tSchedule = System.nanoTime();
             Long lockedPoolId = bookingMapper.lockPoolDayForUpdate(poolId, window.serviceDay());
+            recordStage("hold", "schedule_lock", tSchedule);
             if (lockedPoolId == null) {
                 throw SlotLabDomainException.unprocessable("POOL_DAY_UNSCHEDULED", "Pool is not scheduled for the requested day");
             }
@@ -125,81 +148,180 @@ public class BookingService {
             window.validateBookingWindow(now);
 
             // 4. Verify member cross-pool overlap and daily 8-slot quota
-            List<Integer> memberSlots = bookingMapper.listMemberClaimedSlots(userId, window.serviceDay());
-            for (Integer claimed : memberSlots) {
-                if (claimed >= window.startSlot() && claimed < window.endSlotExclusive()) {
-                    throw SlotLabDomainException.conflict("USER_OVERLAP", "Member already holds an overlapping slot");
-                }
-            }
-            if (memberSlots.size() + window.nSlots() > MAX_DAILY_SLOTS) {
-                throw SlotLabDomainException.conflict("QUOTA_EXCEEDED", "Daily quota of 8 slots exceeded");
-            }
+            verifyMemberQuotaAndOverlap(userId, window);
 
             // 5. Load all scheduled cards for pool/day and pick first contiguous card
+            long tCandidate = System.nanoTime();
             List<CardAvailability> cards = CardAvailabilityAssembler.fromRows(
                     bookingMapper.listPoolCardSlots(poolId, window.serviceDay())
             );
             OptionalLong chosenCard = CardAllocator.allocateFirstFit(cards, window.startSlot(), window.nSlots());
+            recordStage("hold", "candidate_query", tCandidate);
             if (chosenCard.isEmpty()) {
                 throw SlotLabDomainException.conflict("NO_CONTIGUOUS_CARD", "No single card has the full contiguous slot range free");
             }
             long cardId = chosenCard.getAsLong();
 
             // 6. Persist reservation + batch insert N slot claims and verify affected row counts
-            Instant createdAt = now;
-            Instant expiresAt = now.plus(HOLD_TTL);
-
-            ReservationInsertParam insertParam = new ReservationInsertParam();
-            insertParam.setUserId(userId);
-            insertParam.setPoolId(poolId);
-            insertParam.setCardId(cardId);
-            insertParam.setServiceDay(window.serviceDay());
-            insertParam.setStartSlot(window.startSlot());
-            insertParam.setnSlots(window.nSlots());
-            insertParam.setStartAt(window.startAtUtc());
-            insertParam.setIdemKey(idemKey.value());
-            insertParam.setStatus(ReservationStatus.HELD.name());
-            insertParam.setExpiresAt(expiresAt);
-            insertParam.setCreatedAt(createdAt);
-
-            int resInserted = bookingMapper.insertReservation(insertParam);
-            if (resInserted != 1 || insertParam.getId() == null) {
-                throw new IllegalStateException("Expected 1 reservation row inserted, got " + resInserted);
-            }
-
-            long reservationId = insertParam.getId();
-            List<SlotClaimRow> claims = new ArrayList<>(window.nSlots());
-            for (int slot = window.startSlot(); slot < window.endSlotExclusive(); slot++) {
-                claims.add(new SlotClaimRow(cardId, window.serviceDay(), slot, userId, reservationId));
-            }
-            int claimsInserted = slotClaimWriter.insertAll(claims);
-            if (claimsInserted != window.nSlots()) {
-                throw new IllegalStateException(
-                        "Expected " + window.nSlots() + " slot_claim rows inserted, got " + claimsInserted
-                );
-            }
-
-            ReservationRecord created = new ReservationRecord(
-                    reservationId,
-                    userId,
-                    poolId,
-                    cardId,
-                    window.serviceDay(),
-                    window.startSlot(),
-                    window.nSlots(),
-                    window.startAtUtc(),
-                    idemKey.value(),
-                    ReservationStatus.HELD,
-                    expiresAt,
-                    createdAt
-            );
-            return new HoldResult(created, true);
+            return persistHoldInTx(userId, idemKey, poolId, cardId, window, now);
         });
 
         if (result == null) {
             throw new IllegalStateException("Hold transaction returned null");
         }
         return result;
+    }
+
+    private HoldResult executeHoldAttemptV2(long userId, IdempotencyKey idemKey, long poolId, SlotWindow window, int attempt) {
+        HoldResult result = readCommittedTx.execute(status -> {
+            // 1. Lock member row first (global DAG root) and verify eligibility
+            long tMember = System.nanoTime();
+            Boolean enabled = bookingMapper.lockMemberEnabledForUpdate(userId);
+            recordStage("hold", "member_lock", tMember);
+            if (!Boolean.TRUE.equals(enabled)) {
+                throw SlotLabDomainException.forbidden("MEMBER_DISABLED", "Member is not active");
+            }
+
+            // 2. Idempotency replay check BEFORE booking window check
+            ReservationRecord existing = bookingMapper.findReservationByIdemKey(userId, idemKey.value());
+            if (existing != null) {
+                if (existing.matchesRequestTuple(poolId, window)) {
+                    return new HoldResult(existing, false);
+                }
+                throw SlotLabDomainException.conflict("KEY_REUSED", "Idempotency-Key reused with different parameters");
+            }
+
+            // 3. Unlocked pool_day existence check + window check
+            if (!bookingMapper.existsPoolDay(poolId, window.serviceDay())) {
+                throw SlotLabDomainException.unprocessable("POOL_DAY_UNSCHEDULED", "Pool is not scheduled for the requested day");
+            }
+            Instant preLockNow = timeProvider.now();
+            window.validateBookingWindow(preLockNow);
+
+            // 4. Verify member cross-pool overlap and daily 8-slot quota
+            verifyMemberQuotaAndOverlap(userId, window);
+
+            // 5. Unlocked pool snapshot candidate selection (B: First Fit, C: SHA-256 unsigned cyclic start)
+            long tCandidate = System.nanoTime();
+            List<CardAvailability> cards = CardAvailabilityAssembler.fromRows(
+                    bookingMapper.listPoolCardSlots(poolId, window.serviceDay())
+            );
+            OptionalLong chosenCard = (lockStrategy == LockStrategy.V2_CARD_HASHED)
+                    ? CardAllocator.allocateCyclicHashed(cards, window.startSlot(), window.nSlots(), userId, idemKey.value())
+                    : CardAllocator.allocateFirstFit(cards, window.startSlot(), window.nSlots());
+            recordStage("hold", "candidate_query", tCandidate);
+            if (chosenCard.isEmpty()) {
+                // Full pool genuinely has no contiguous card -> immediate 409 (even on a retry attempt)
+                throw SlotLabDomainException.conflict("NO_CONTIGUOUS_CARD", "No single card has the full contiguous slot range free");
+            }
+            long cardId = chosenCard.getAsLong();
+
+            // Deterministic test hook between unlocked snapshot and card_day lock
+            attemptObserver.afterV2CandidateSelected(userId, idemKey.value(), attempt, cardId);
+
+            // 6. Lock ONLY the single chosen card_day row (never SKIP LOCKED, never lock >1 card per TX)
+            long tSchedule = System.nanoTime();
+            Long lockedCardId = bookingMapper.lockCardDayForUpdate(cardId, window.serviceDay(), poolId);
+            recordStage("hold", "schedule_lock", tSchedule);
+            if (lockedCardId == null) {
+                throw new CardContentionRetryException(cardId);
+            }
+
+            // 7. Re-check booking window under lock
+            Instant now = timeProvider.now();
+            window.validateBookingWindow(now);
+
+            // 8. Post-lock re-check against MySQL (READ COMMITTED + localCacheScope=STATEMENT)
+            long tRecheck = System.nanoTime();
+            List<Integer> occupiedAfterLock = bookingMapper.listCardSlotsInRange(
+                    cardId, window.serviceDay(), window.startSlot(), window.endSlotExclusive()
+            );
+            recordStage("hold", "post_lock_check", tRecheck);
+            if (!occupiedAfterLock.isEmpty()) {
+                // Roll back to release card_day + lab_member locks cleanly, then re-select in a fresh TX
+                throw new CardContentionRetryException(cardId);
+            }
+
+            // 9. Persist reservation + batch insert N slot claims and verify affected row counts
+            return persistHoldInTx(userId, idemKey, poolId, cardId, window, now);
+        });
+
+        if (result == null) {
+            throw new IllegalStateException("V2 hold transaction returned null");
+        }
+        return result;
+    }
+
+    private void verifyMemberQuotaAndOverlap(long userId, SlotWindow window) {
+        List<Integer> memberSlots = bookingMapper.listMemberClaimedSlots(userId, window.serviceDay());
+        for (Integer claimed : memberSlots) {
+            if (claimed >= window.startSlot() && claimed < window.endSlotExclusive()) {
+                throw SlotLabDomainException.conflict("USER_OVERLAP", "Member already holds an overlapping slot");
+            }
+        }
+        if (memberSlots.size() + window.nSlots() > MAX_DAILY_SLOTS) {
+            throw SlotLabDomainException.conflict("QUOTA_EXCEEDED", "Daily quota of 8 slots exceeded");
+        }
+    }
+
+    private HoldResult persistHoldInTx(
+            long userId,
+            IdempotencyKey idemKey,
+            long poolId,
+            long cardId,
+            SlotWindow window,
+            Instant now
+    ) {
+        long tWrite = System.nanoTime();
+        Instant createdAt = now;
+        Instant expiresAt = now.plus(HOLD_TTL);
+
+        ReservationInsertParam insertParam = new ReservationInsertParam();
+        insertParam.setUserId(userId);
+        insertParam.setPoolId(poolId);
+        insertParam.setCardId(cardId);
+        insertParam.setServiceDay(window.serviceDay());
+        insertParam.setStartSlot(window.startSlot());
+        insertParam.setnSlots(window.nSlots());
+        insertParam.setStartAt(window.startAtUtc());
+        insertParam.setIdemKey(idemKey.value());
+        insertParam.setStatus(ReservationStatus.HELD.name());
+        insertParam.setExpiresAt(expiresAt);
+        insertParam.setCreatedAt(createdAt);
+
+        int resInserted = bookingMapper.insertReservation(insertParam);
+        if (resInserted != 1 || insertParam.getId() == null) {
+            throw new IllegalStateException("Expected 1 reservation row inserted, got " + resInserted);
+        }
+
+        long reservationId = insertParam.getId();
+        List<SlotClaimRow> claims = new ArrayList<>(window.nSlots());
+        for (int slot = window.startSlot(); slot < window.endSlotExclusive(); slot++) {
+            claims.add(new SlotClaimRow(cardId, window.serviceDay(), slot, userId, reservationId));
+        }
+        int claimsInserted = slotClaimWriter.insertAll(claims);
+        if (claimsInserted != window.nSlots()) {
+            throw new IllegalStateException(
+                    "Expected " + window.nSlots() + " slot_claim rows inserted, got " + claimsInserted
+            );
+        }
+        recordStage("hold", "write_commit", tWrite);
+
+        ReservationRecord created = new ReservationRecord(
+                reservationId,
+                userId,
+                poolId,
+                cardId,
+                window.serviceDay(),
+                window.startSlot(),
+                window.nSlots(),
+                window.startAtUtc(),
+                idemKey.value(),
+                ReservationStatus.HELD,
+                expiresAt,
+                createdAt
+        );
+        return new HoldResult(created, true);
     }
 
     public ReservationRecord getReservation(long userId, long reservationId) {
@@ -215,12 +337,12 @@ public class BookingService {
         String outcome = "error";
         try {
             ReservationRoute route = requireOwnedRoute(userId, reservationId);
-            TransitionResult result = executeWithTransientLockRetry("confirm", route.poolId(),
-                    () -> executeConfirmAttempt(userId, route));
+            TransitionResult result = executeWithRetry("confirm", route.poolId(),
+                    attempt -> executeConfirmAttempt(userId, route));
             outcome = result.outcome().metricOutcome();
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
-            log.info("booking.confirm reservationId={} poolId={} newStatus={} outcome={} elapsedMs={}",
-                    reservationId, route.poolId(), result.reservation().status(), outcome, elapsedMs);
+            log.info("booking.confirm strategy={} reservationId={} poolId={} newStatus={} outcome={} elapsedMs={}",
+                    lockStrategy.metricTag(), reservationId, route.poolId(), result.reservation().status(), outcome, elapsedMs);
             return result;
         } catch (SlotLabDomainException domainEx) {
             outcome = domainEx.httpStatus() == 503 ? "busy" : "rejected";
@@ -232,12 +354,14 @@ public class BookingService {
 
     private TransitionResult executeConfirmAttempt(long userId, ReservationRoute route) {
         TransitionResult result = readCommittedTx.execute(status -> {
-            // Global lock order: lab_member -> pool_day -> reservation
+            // Global lock order: lab_member -> (pool_day | card_day) -> reservation
+            long tMember = System.nanoTime();
             Boolean enabled = bookingMapper.lockMemberEnabledForUpdate(userId);
+            recordStage("confirm", "member_lock", tMember);
             if (!Boolean.TRUE.equals(enabled)) {
                 throw SlotLabDomainException.forbidden("MEMBER_DISABLED", "Member is not active");
             }
-            bookingMapper.lockPoolDayForUpdate(route.poolId(), route.serviceDay());
+            lockScheduleRowForRoute("confirm", route);
             ReservationRecord current = bookingMapper.lockReservationForUpdate(route.id());
             if (current == null || current.userId() != userId) {
                 throw SlotLabDomainException.notFound("RESERVATION_NOT_FOUND", "Reservation not found");
@@ -278,12 +402,12 @@ public class BookingService {
         String outcome = "error";
         try {
             ReservationRoute route = requireOwnedRoute(userId, reservationId);
-            TransitionResult result = executeWithTransientLockRetry("cancel", route.poolId(),
-                    () -> executeCancelAttempt(userId, route));
+            TransitionResult result = executeWithRetry("cancel", route.poolId(),
+                    attempt -> executeCancelAttempt(userId, route));
             outcome = result.outcome().metricOutcome();
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
-            log.info("booking.cancel reservationId={} poolId={} newStatus={} outcome={} elapsedMs={}",
-                    reservationId, route.poolId(), result.reservation().status(), outcome, elapsedMs);
+            log.info("booking.cancel strategy={} reservationId={} poolId={} newStatus={} outcome={} elapsedMs={}",
+                    lockStrategy.metricTag(), reservationId, route.poolId(), result.reservation().status(), outcome, elapsedMs);
             return result;
         } catch (SlotLabDomainException domainEx) {
             outcome = domainEx.httpStatus() == 503 ? "busy" : "rejected";
@@ -295,19 +419,20 @@ public class BookingService {
 
     private TransitionResult executeCancelAttempt(long userId, ReservationRoute route) {
         TransitionResult result = readCommittedTx.execute(status -> {
-            // Global lock order: lab_member -> pool_day -> reservation
+            // Global lock order: lab_member -> (pool_day | card_day) -> reservation
+            long tMember = System.nanoTime();
             Boolean enabled = bookingMapper.lockMemberEnabledForUpdate(userId);
+            recordStage("cancel", "member_lock", tMember);
             if (!Boolean.TRUE.equals(enabled)) {
                 throw SlotLabDomainException.forbidden("MEMBER_DISABLED", "Member is not active");
             }
-            bookingMapper.lockPoolDayForUpdate(route.poolId(), route.serviceDay());
+            lockScheduleRowForRoute("cancel", route);
             ReservationRecord current = bookingMapper.lockReservationForUpdate(route.id());
             if (current == null || current.userId() != userId) {
                 throw SlotLabDomainException.notFound("RESERVATION_NOT_FOUND", "Reservation not found");
             }
 
             Instant now = timeProvider.now();
-            // Already cancelled returns idempotent 200 first
             if (current.status() == ReservationStatus.CANCELLED) {
                 return new TransitionResult(current, TransitionOutcome.OK);
             }
@@ -315,13 +440,11 @@ public class BookingService {
                 return new TransitionResult(current, TransitionOutcome.CONFLICT_EXPIRED);
             }
 
-            // HELD expired takes priority over cancel; commit EXPIRED + delete slots before returning 409
             if (current.status() == ReservationStatus.HELD && !now.isBefore(current.expiresAt())) {
                 ReservationRecord expired = expireAndReleaseInTx(current, now);
                 return new TransitionResult(expired, TransitionOutcome.CONFLICT_EXPIRED);
             }
 
-            // Exact start_at or later cannot be cancelled
             if (!now.isBefore(current.startAt())) {
                 return new TransitionResult(current, TransitionOutcome.CONFLICT_ALREADY_STARTED);
             }
@@ -367,12 +490,12 @@ public class BookingService {
                 outcome = ExpireOutcome.NOT_FOUND.metricOutcome();
                 return ExpireOutcome.NOT_FOUND;
             }
-            ExpireOutcome result = executeWithTransientLockRetry("expire", route.poolId(),
-                    () -> executeExpireAttempt(route, scanCutoff, bypassIsolation));
+            ExpireOutcome result = executeWithRetry("expire", route.poolId(),
+                    attempt -> executeExpireAttempt(route, scanCutoff, bypassIsolation));
             outcome = result.metricOutcome();
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
-            log.info("booking.expire reservationId={} poolId={} bypassIsolation={} outcome={} elapsedMs={}",
-                    reservationId, route.poolId(), bypassIsolation, outcome, elapsedMs);
+            log.info("booking.expire strategy={} reservationId={} poolId={} bypassIsolation={} outcome={} elapsedMs={}",
+                    lockStrategy.metricTag(), reservationId, route.poolId(), bypassIsolation, outcome, elapsedMs);
             return result;
         } finally {
             recordTimer("expire", outcome, startNanos);
@@ -381,10 +504,10 @@ public class BookingService {
 
     private ExpireOutcome executeExpireAttempt(ReservationRoute route, Instant scanCutoff, boolean bypassIsolation) {
         ExpireOutcome result = readCommittedTx.execute(status -> {
-            // Global lock order: lab_member -> pool_day -> reservation -> expiry_failure
+            // Global lock order: lab_member -> (pool_day | card_day) -> reservation -> expiry_failure
             // Disabled members must still have expired holds released.
             bookingMapper.lockMemberEnabledForUpdate(route.userId());
-            bookingMapper.lockPoolDayForUpdate(route.poolId(), route.serviceDay());
+            lockScheduleRowForRoute("expire", route);
             ReservationRecord current = bookingMapper.lockReservationForUpdate(route.id());
             if (current == null) {
                 return ExpireOutcome.NOT_FOUND;
@@ -409,6 +532,16 @@ public class BookingService {
             throw new IllegalStateException("Expire transaction returned null");
         }
         return result;
+    }
+
+    private void lockScheduleRowForRoute(String operation, ReservationRoute route) {
+        long tSchedule = System.nanoTime();
+        if (lockStrategy.isCardLevel()) {
+            bookingMapper.lockCardDayForUpdate(route.cardId(), route.serviceDay(), route.poolId());
+        } else {
+            bookingMapper.lockPoolDayForUpdate(route.poolId(), route.serviceDay());
+        }
+        recordStage(operation, "schedule_lock", tSchedule);
     }
 
     private ReservationRecord expireAndReleaseInTx(ReservationRecord current, Instant now) {
@@ -453,15 +586,26 @@ public class BookingService {
         );
     }
 
-    private <T> T executeWithTransientLockRetry(String operation, long poolId, Supplier<T> action) {
+    private <T> T executeWithRetry(String operation, long poolId, IntFunction<T> action) {
         for (int attempt = 1; attempt <= MAX_TRANSIENT_RETRIES + 1; attempt++) {
             try {
-                return action.get();
+                return action.apply(attempt);
+            } catch (CardContentionRetryException ex) {
+                recordReselect("slot_taken");
+                if (attempt <= MAX_TRANSIENT_RETRIES) {
+                    log.debug("booking.{} card contention reselect poolId={} cardId={} attempt={}",
+                            operation, poolId, ex.cardId(), attempt);
+                    sleepWithJitter();
+                    continue;
+                }
+                throw SlotLabDomainException.serviceUnavailable("RESOURCE_BUSY", "Card contention exceeded retry budget");
             } catch (RuntimeException ex) {
-                if (isTransientLockException(ex)) {
+                String transientReason = classifyTransientLockException(ex);
+                if (transientReason != null) {
+                    recordReselect(transientReason);
                     if (attempt <= MAX_TRANSIENT_RETRIES) {
                         log.warn("booking.{} transient lock conflict poolId={} attempt={} reason={}",
-                                operation, poolId, attempt, ex.getClass().getSimpleName());
+                                operation, poolId, attempt, transientReason);
                         sleepWithJitter();
                         continue;
                     }
@@ -475,11 +619,37 @@ public class BookingService {
 
     private void recordTimer(String operation, String outcome, long startNanos) {
         Timer.builder("slotlab.booking.operation")
-                .tag("strategy", "v1_pool")
+                .tag("strategy", lockStrategy.metricTag())
                 .tag("operation", operation)
                 .tag("outcome", outcome)
                 .register(meterRegistry)
                 .record(System.nanoTime() - startNanos, TimeUnit.NANOSECONDS);
+    }
+
+    private void recordStage(String operation, String stage, long startNanos) {
+        Timer.builder("slotlab.booking.stage.duration")
+                .tag("strategy", lockStrategy.metricTag())
+                .tag("operation", operation)
+                .tag("stage", stage)
+                .register(meterRegistry)
+                .record(System.nanoTime() - startNanos, TimeUnit.NANOSECONDS);
+    }
+
+    private void recordReselect(String reason) {
+        Counter.builder("slotlab.booking.reselect")
+                .tag("strategy", lockStrategy.metricTag())
+                .tag("reason", reason)
+                .register(meterRegistry)
+                .increment();
+    }
+
+    private void recordCardAssigned(long poolId, long cardId) {
+        Counter.builder("slotlab.booking.card.assigned")
+                .tag("strategy", lockStrategy.metricTag())
+                .tag("pool", String.valueOf(poolId))
+                .tag("card", String.valueOf(cardId))
+                .register(meterRegistry)
+                .increment();
     }
 
     private static SlotLabDomainException mapDuplicateKeyViolation(DuplicateKeyException ex) {
@@ -496,21 +666,24 @@ public class BookingService {
         return SlotLabDomainException.conflict("CONSTRAINT_CONFLICT", "Reservation constraint conflict");
     }
 
-    private static boolean isTransientLockException(Throwable ex) {
-        if (ex instanceof PessimisticLockingFailureException) {
-            return true;
-        }
+    private static String classifyTransientLockException(Throwable ex) {
         Throwable cur = ex;
         while (cur != null) {
             if (cur instanceof SQLException sqlEx) {
                 int code = sqlEx.getErrorCode();
-                if (code == 1213 || code == 1205) {
-                    return true;
+                if (code == 1213) {
+                    return "deadlock";
+                }
+                if (code == 1205) {
+                    return "lock_timeout";
                 }
             }
             cur = cur.getCause();
         }
-        return false;
+        if (ex instanceof PessimisticLockingFailureException) {
+            return "lock_timeout";
+        }
+        return null;
     }
 
     private static String extractRootMessage(Throwable ex) {
@@ -530,6 +703,19 @@ public class BookingService {
             Thread.sleep(ThreadLocalRandom.current().nextLong(20L, 65L));
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
+        }
+    }
+
+    private static final class CardContentionRetryException extends RuntimeException {
+        private final long cardId;
+
+        CardContentionRetryException(long cardId) {
+            super("Selected card " + cardId + " became occupied before lock");
+            this.cardId = cardId;
+        }
+
+        long cardId() {
+            return cardId;
         }
     }
 
