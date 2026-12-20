@@ -1,0 +1,37 @@
+# M4 验收标准与测试矩阵（Validation）
+
+- **所属阶段**：`M4`（分支 `feat/04-calendar-cache`）
+- **追溯范围**：覆盖 `requirements.md` 全部功能、`UT-07`、失效路径矩阵、`T14-A`、`T14-B`、`T14-C` 与日历读对照报告
+
+---
+
+## 1. 单元与集成测试验收
+
+| 编号 | 对应场景与输入 | 必须观察到的可验证结果 |
+| :--- | :--- | :--- |
+| **UT-07** | (1) `CalendarBitmapCodec` 编解码（空池、多卡、边界格 `0`/`23`、全满、保留 `snapshotAt`）；(2) 单实例同键合并（同步点保证 follower 先加入）与 leader 二次缓存复查；(3) 信号量上限（仅包裹 MySQL 加载，不包裹 `Redis SET`）；(4) **反例**：leader 抛异常后同键重试可恢复；(5) **反例**：follower 等待超时返回 `503` 且不取消共享 Future | (1) 24 位位图与 `snapshotAt` 无损往返一致；(2) 同键并发仅调用 1 次 loader；leader 二次复查命中不查库；(3) 超限不同键立返 `503 CALENDAR_OVERLOADED`；(4) leader 异常后 `inFlight` 已清理，下次请求正常回源成功；(5) follower 超时自身返 `503`，leader 与未超时 follower 均正常完成 `200` |
+| **HEALTH-NO-REDIS** | 引入 Redis Starter 且 `slotlab.calendar.cache.enabled=false`、未启动 Redis 容器时调用 `/actuator/health` | 返回 HTTP `200`（`management.health.redis.enabled=false` 生效，不破坏现有 M1–M3 测试与 M3 压测健康探针） |
+| **INV-MATRIX** | 预置真实 Redis 缓存键 `calendar:{poolId}:{day}`，依次执行：首次 `hold`、重放 `hold`、正常 `confirm`、首次 `cancel`、重复 `cancel`、`confirm`/`cancel` 碰触到期、后台 `expireById`、人工 `replayExpireById`、事务失败回滚 | 仅真实改变 `slot_claim` 占用的提交路径删除缓存键（首次 `hold`、首次 `cancel`、碰触到期、后台回收、人工重放）；幂等重放、正常 `confirm`、重复 `cancel` 与事务回滚均**不删键** |
+| **T14-A** | **冷读、热读与同键回源合并**：(1) 空缓存下同实例 20 并发读同一 `(poolId, day)`，同步点确保 19 个 follower 加入同一 Future 后放行 leader；(2) 热缓存下 20 并发读同一键；(3) 同一 JVM 双上下文实例空缓存并发冷读同一键，再热读 | (1) 单实例冷读 `calendar.db_load == 1`、`coalesced == 19`，Redis 存在键且 `0 < PTTL <= ttl + jitter`；(2) 热读新增 `calendar.db_load == 0`（允许认证查库）、`hit == 20`，响应与库一致；(3) 双实例冷读合计回源 `<= 2`（验证每实例独立合并），随后两实例热读新增 `calendar.db_load == 0` |
+| **T14-B** | **旧值回填与三段耗时测量**：使用 **Pool 3 单卡 `31`**，`ttl-ms=1500, jitter-ms=0`，预置真实缓存后令读线程 R 读到旧空快照并在写 Redis 前暂停 → 写线程 W 提交 `hold` 占卡 31 格 4–5 并删键 → 放行 R 写回旧快照 | (1) R 回填后立即查日历观测到陈旧空快照；(2) 另一成员用不同幂等键竞争卡 31 同格仍被 MySQL 严格拒绝 **`409 NO_CONTIGUOUS_CARD`**；(3) 轮询至 TTL 过期恢复最新占用，记录 **`commit → stale SET`**、**`stale SET → first fresh read`**（受单次 TTL 约束）、**`commit → first fresh read`** 三段耗时并注明轮询误差；对账全 0 异常 |
+| **T14-C** | **Redis 断开降级、回源上限与写路径独立性**：(1) 真实停止 Redis 容器后发起日历读；(2) `max-concurrent-db-loads=2` 下占满 2 个不同键回源许可，发起第 3 个不同键读；(3) 断 Redis 期间执行 `hold`/`confirm`/`cancel`/`get` 与禁用成员校验 | (1) 日历读降级直查 MySQL 返 `200 OK`（`degraded_db`、`redis_errors{op=get} > 0`），记录端到端耗时与 `300ms` Redis 超时配置；(2) 第 3 个不同键请求立返 **HTTP `503`、`code=CALENDAR_OVERLOADED`**，释放许可后恢复 `200`；(3) 断 Redis 期间写入与禁用成员 `403` 全部正确，提交后删键失败只记 `invalidation{outcome=error}` 不改变业务结果并记录额外延迟，`BookingReconciler` A–D 全 0 异常 |
+| **METRICS-M4** | 开启缓存后抓取 `/actuator/prometheus` | 可见 `slotlab_calendar_cache_requests_total`、`slotlab_calendar_cache_invalidation_total`、`slotlab_calendar_cache_redis_errors_total`、`slotlab_calendar_db_load_duration_seconds_*`、`slotlab_calendar_read_duration_seconds_*`，且无 `poolId`/`day`/`userId` 高基数标签 |
+
+---
+
+## 2. 独立日历读对照报告验收（`reports/<commit>/m4-calendar-cache/`）
+
+- [ ] 固定环境清单（提交哈希、MySQL 8.4 / Redis 7 / 双 SlotLab 容器配额、HikariCP、`ttl-ms` / `jitter-ms` / `max-concurrent-db-loads` / `timeout` / `connect-timeout`、压测到达率与窗口时长、宿主机 `127.0.0.1` 绑定）。
+- [ ] 三组对照保持**相同读请求序列、到达率与伴随写入负载**：**直查库基线（`cache.enabled=false`）**、**Redis 热读**、**断 Redis 降级（明确划分故障前/故障中窗口）**；冷缓存 miss 在 `T14-A` 单独报告，不与直查库基线混用。
+- [ ] 分开统计 **`200` 成功读 P95/P99** 与 **`503` 拒绝延迟**（附样本数，`< 100` 不报 P99），同时列出 `slotlab_calendar_db_load_duration_seconds_count`（日历加载次数）、缓存命中/合并/降级/过载计数与 MySQL `Com_select` 整体观测增量（明确区分二者）。
+- [ ] 记录 `T14-B` 实测三段耗时（注明轮询误差）与写入互斥结果，以及断 Redis 伴随写入的额外写延迟观测与 `BookingReconciler`（A–D）+ `scripts/reconcile.sql`（A–C + D）全 0 异常对账结果。
+- [ ] 明确边界：回源合并与并发上限为**单实例作用域**；TTL 仅约束单次旧值回填后的缓存存活时间；限流保持可选未开启。
+
+---
+
+## 3. 合并前人工核验清单（对应 `AGENTS.md` 红线）
+
+- [ ] 全量 `mvn -o test "-Dapi.version=1.44" "-Dtest=*Test,*IT"` 通过（M1–M3 55 项 + M4 全部新增项，0 失败、0 跳过），Python 汇总单测全部通过。
+- [ ] 核查所有 Redis `GET` / `SET` / `DEL` 调用均在 MySQL `TransactionTemplate` **事务之外**，零外部 I/O 落入数据库事务内；信号量仅包裹真实 MySQL 加载并在 `Redis SET` 之前释放。
+- [ ] 核查 `hold`、`confirm`、`cancel`、`expireById` 的占位、配额、状态裁决与 `MemberAuthResolver` 均不依赖 Redis；`management.health.redis.enabled=false` 生效。
+- [ ] 核查无规范漂移，合并前同步更新 `specs/roadmap.md`、`CHANGELOG.md` 与 `README.md`。
