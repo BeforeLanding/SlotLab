@@ -8,6 +8,8 @@ import dev.slotlab.calendar.cache.CalendarCacheProperties;
 import dev.slotlab.calendar.cache.CalendarLoadObserver;
 import dev.slotlab.calendar.mapper.CalendarMapper;
 import dev.slotlab.support.MutableTimeProvider;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
@@ -96,8 +98,23 @@ class CalendarServiceCacheUnitTest {
     }
 
     private static double counterValue(SimpleMeterRegistry reg, String name, String tagKey, String tagVal) {
-        var c = reg.find(name).tag(tagKey, tagVal).counter();
+        Counter c = reg.find(name).tag(tagKey, tagVal).counter();
         return c == null ? 0.0 : c.count();
+    }
+
+    private static void assertMetricConservation(SimpleMeterRegistry reg, long expectedTotalCalls) {
+        double totalRequestCounters = reg.find("slotlab.calendar.cache.requests").counters().stream()
+                .mapToDouble(Counter::count)
+                .sum();
+        long totalReadTimers = reg.find("slotlab.calendar.read.duration").timers().stream()
+                .mapToLong(Timer::count)
+                .sum();
+        assertThat(totalRequestCounters)
+                .as("sum of slotlab.calendar.cache.requests must equal total calls")
+                .isEqualTo((double) expectedTotalCalls);
+        assertThat(totalReadTimers)
+                .as("sum of slotlab.calendar.read.duration counts must equal total calls")
+                .isEqualTo(expectedTotalCalls);
     }
 
     @Test
@@ -155,6 +172,7 @@ class CalendarServiceCacheUnitTest {
         assertThat(cache.putCalls.get()).isEqualTo(1);
         assertThat(counterValue(metrics, "slotlab.calendar.cache.requests", "outcome", "miss")).isEqualTo(1.0);
         assertThat(counterValue(metrics, "slotlab.calendar.cache.requests", "outcome", "coalesced")).isEqualTo(19.0);
+        assertMetricConservation(metrics, 20);
     }
 
     @Test
@@ -171,7 +189,6 @@ class CalendarServiceCacheUnitTest {
         CalendarLoadObserver observer = new CalendarLoadObserver() {
             @Override
             public void onLeaderEntered(CalendarCacheKey key) {
-                // Simulate previous leader finishing Redis SET right before this leader entered
                 cache.store.put(targetKey, populated);
             }
         };
@@ -182,16 +199,17 @@ class CalendarServiceCacheUnitTest {
         assertThat(result).isEqualTo(populated);
         assertThat(mapper.listCalls.get()).isZero();
         assertThat(counterValue(metrics, "slotlab.calendar.cache.requests", "outcome", "hit")).isEqualTo(1.0);
+        assertMetricConservation(metrics, 1);
     }
 
     @Test
-    void ut07BulkheadRejectsOverLimitDistinctKeysAndReleasesPermitBeforeRedisSet() throws Exception {
+    void ut07BulkheadRejectsOverLimitDistinctKeysPropagatesSharedOverloadAndReleasesPermitBeforeRedisSet() throws Exception {
         StubCalendarMapper mapper = new StubCalendarMapper();
         InMemoryCalendarCache cache = new InMemoryCalendarCache();
         SimpleMeterRegistry metrics = new SimpleMeterRegistry();
         CalendarCacheProperties props = defaultProps();
         props.setMaxConcurrentDbLoads(2);
-        props.setFallbackAcquireTimeoutMs(20L);
+        props.setFallbackAcquireTimeoutMs(25L);
 
         CountDownLatch twoInDb = new CountDownLatch(2);
         CountDownLatch releaseDb = new CountDownLatch(1);
@@ -207,7 +225,6 @@ class CalendarServiceCacheUnitTest {
             return List.of(new CardSlotRow(21L, 4));
         };
 
-        // Hold Redis SET on DAY_1 so we also verify permit was already released before Redis SET!
         CountDownLatch inRedisSet = new CountDownLatch(1);
         CountDownLatch releaseRedisSet = new CountDownLatch(1);
         AtomicBoolean blockFirstSet = new AtomicBoolean(true);
@@ -222,29 +239,58 @@ class CalendarServiceCacheUnitTest {
             }
         };
 
-        CalendarService service = new CalendarService(
-                mapper, new MutableTimeProvider(), cache, props, metrics, CalendarLoadObserver.NOOP
-        );
+        CountDownLatch day3LeaderReady = new CountDownLatch(1);
+        CountDownLatch day3FollowerJoined = new CountDownLatch(1);
+        CalendarLoadObserver observer = new CalendarLoadObserver() {
+            @Override
+            public void onLeaderEntered(CalendarCacheKey key) {
+                if (key.day().equals(DAY_3)) {
+                    day3LeaderReady.countDown();
+                    try {
+                        assertThat(day3FollowerJoined.await(5, TimeUnit.SECONDS)).isTrue();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }
 
-        ExecutorService pool = Executors.newFixedThreadPool(3);
+            @Override
+            public void onFollowerJoined(CalendarCacheKey key) {
+                if (key.day().equals(DAY_3)) {
+                    day3FollowerJoined.countDown();
+                }
+            }
+        };
+
+        CalendarService service = new CalendarService(mapper, new MutableTimeProvider(), cache, props, metrics, observer);
+
+        ExecutorService pool = Executors.newFixedThreadPool(4);
         try {
             Future<CalendarService.PoolCalendarView> f1 = pool.submit(() -> service.getPoolCalendar(2L, DAY_1));
             Future<CalendarService.PoolCalendarView> f2 = pool.submit(() -> service.getPoolCalendar(2L, DAY_2));
             assertThat(twoInDb.await(5, TimeUnit.SECONDS)).isTrue();
 
-            // 3rd distinct key while 2 DB loads are active -> immediate 503 CALENDAR_OVERLOADED
-            assertThatThrownBy(() -> service.getPoolCalendar(2L, DAY_3))
-                    .isInstanceOf(SlotLabDomainException.class)
-                    .satisfies(ex -> {
-                        SlotLabDomainException d = (SlotLabDomainException) ex;
-                        assertThat(d.httpStatus()).isEqualTo(503);
-                        assertThat(d.code()).isEqualTo("CALENDAR_OVERLOADED");
-                    });
-            assertThat(counterValue(metrics, "slotlab.calendar.cache.requests", "outcome", "rejected_overload")).isEqualTo(1.0);
+            // Two concurrent requests for DAY_3 while both permits are occupied -> leader & follower BOTH get 503 and rejected_overload (0 coalesced!)
+            Future<?> f3Leader = pool.submit(() -> service.getPoolCalendar(2L, DAY_3));
+            assertThat(day3LeaderReady.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<?> f3Follower = pool.submit(() -> service.getPoolCalendar(2L, DAY_3));
+
+            for (Future<?> f : List.of(f3Leader, f3Follower)) {
+                assertThatThrownBy(() -> f.get(5, TimeUnit.SECONDS))
+                        .hasCauseInstanceOf(SlotLabDomainException.class)
+                        .satisfies(ex -> {
+                            SlotLabDomainException d = (SlotLabDomainException) ex.getCause();
+                            assertThat(d.httpStatus()).isEqualTo(503);
+                            assertThat(d.code()).isEqualTo("CALENDAR_OVERLOADED");
+                        });
+            }
+            assertThat(counterValue(metrics, "slotlab.calendar.cache.requests", "outcome", "rejected_overload")).isEqualTo(2.0);
+            assertThat(counterValue(metrics, "slotlab.calendar.cache.requests", "outcome", "coalesced")).isEqualTo(0.0);
 
             // Release DB loads; f1 now blocks inside Redis SET, yet DB permit is ALREADY free so DAY_3 succeeds!
             releaseDb.countDown();
             assertThat(inRedisSet.await(5, TimeUnit.SECONDS)).isTrue();
+            // DAY_3 leader entered hook checks day3FollowerJoined which is already 0
             assertThat(service.getPoolCalendar(2L, DAY_3).day()).isEqualTo(DAY_3);
 
             releaseRedisSet.countDown();
@@ -253,14 +299,37 @@ class CalendarServiceCacheUnitTest {
         } finally {
             pool.shutdownNow();
         }
+        // Total calls: f1 + f2 + f3Leader + f3Follower + final DAY_3 = 5
+        assertMetricConservation(metrics, 5);
     }
 
     @Test
-    void ut07LeaderFailureCleansUpInFlightSoNextRequestRecovers() {
+    void ut07LeaderFailureCleansUpInFlightConservesMetricsAndNextRequestRecovers() throws Exception {
         StubCalendarMapper mapper = new StubCalendarMapper();
         InMemoryCalendarCache cache = new InMemoryCalendarCache();
         SimpleMeterRegistry metrics = new SimpleMeterRegistry();
         AtomicBoolean shouldFail = new AtomicBoolean(true);
+
+        CountDownLatch leaderReady = new CountDownLatch(1);
+        CountDownLatch followerJoined = new CountDownLatch(1);
+        CalendarLoadObserver observer = new CalendarLoadObserver() {
+            @Override
+            public void onLeaderEntered(CalendarCacheKey key) {
+                if (shouldFail.get()) {
+                    leaderReady.countDown();
+                    try {
+                        assertThat(followerJoined.await(5, TimeUnit.SECONDS)).isTrue();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }
+
+            @Override
+            public void onFollowerJoined(CalendarCacheKey key) {
+                followerJoined.countDown();
+            }
+        };
 
         mapper.listFn = (poolId, day) -> {
             if (shouldFail.get()) {
@@ -269,31 +338,48 @@ class CalendarServiceCacheUnitTest {
             return List.of(new CardSlotRow(21L, 4));
         };
 
-        CalendarService service = new CalendarService(
-                mapper, new MutableTimeProvider(), cache, defaultProps(), metrics, CalendarLoadObserver.NOOP
-        );
+        CalendarService service = new CalendarService(mapper, new MutableTimeProvider(), cache, defaultProps(), metrics, observer);
 
-        assertThatThrownBy(() -> service.getPoolCalendar(2L, DAY_1))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("simulated DB failure");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> fLeader = pool.submit(() -> service.getPoolCalendar(2L, DAY_1));
+            assertThat(leaderReady.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<?> fFollower = pool.submit(() -> service.getPoolCalendar(2L, DAY_1));
+
+            for (Future<?> f : List.of(fLeader, fFollower)) {
+                assertThatThrownBy(() -> f.get(5, TimeUnit.SECONDS))
+                        .hasCauseInstanceOf(IllegalStateException.class)
+                        .hasMessageContaining("simulated DB failure");
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(counterValue(metrics, "slotlab.calendar.cache.requests", "outcome", "error")).isEqualTo(2.0);
+        assertThat(counterValue(metrics, "slotlab.calendar.cache.requests", "outcome", "coalesced")).isEqualTo(0.0);
 
         // Next request for the same key must NOT be stuck on failed future; it reloads and succeeds
         shouldFail.set(false);
         CalendarService.PoolCalendarView recovered = service.getPoolCalendar(2L, DAY_1);
         assertThat(recovered.cards()).hasSize(1);
         assertThat(mapper.listCalls.get()).isEqualTo(2);
+        assertThat(counterValue(metrics, "slotlab.calendar.cache.requests", "outcome", "miss")).isEqualTo(1.0);
+        assertMetricConservation(metrics, 3);
     }
 
     @Test
-    void ut07FollowerTimeoutReturns503WithoutCancellingSharedFutureForLeader() throws Exception {
+    void ut07FollowerTimeoutReturns503WithoutCancellingSharedFutureForLeaderOrNonTimedOutFollower() throws Exception {
         StubCalendarMapper mapper = new StubCalendarMapper();
         InMemoryCalendarCache cache = new InMemoryCalendarCache();
         SimpleMeterRegistry metrics = new SimpleMeterRegistry();
         CalendarCacheProperties props = defaultProps();
-        props.setFollowerWaitTimeoutMs(40L);
+        props.setFollowerWaitTimeoutMs(120L);
 
         CountDownLatch leaderEntered = new CountDownLatch(1);
+        CountDownLatch secondFollowerJoined = new CountDownLatch(1);
         CountDownLatch releaseLeader = new CountDownLatch(1);
+        AtomicInteger followerCount = new AtomicInteger();
+
         CalendarLoadObserver observer = new CalendarLoadObserver() {
             @Override
             public void onLeaderEntered(CalendarCacheKey key) {
@@ -304,18 +390,23 @@ class CalendarServiceCacheUnitTest {
                     Thread.currentThread().interrupt();
                 }
             }
+
+            @Override
+            public void onFollowerJoined(CalendarCacheKey key) {
+                if (followerCount.incrementAndGet() == 2) {
+                    secondFollowerJoined.countDown();
+                }
+            }
         };
 
-        CalendarService service = new CalendarService(
-                mapper, new MutableTimeProvider(), cache, props, metrics, observer
-        );
+        CalendarService service = new CalendarService(mapper, new MutableTimeProvider(), cache, props, metrics, observer);
 
-        ExecutorService pool = Executors.newFixedThreadPool(2);
+        ExecutorService pool = Executors.newFixedThreadPool(3);
         try {
             Future<CalendarService.PoolCalendarView> leaderFuture = pool.submit(() -> service.getPoolCalendar(2L, DAY_1));
             assertThat(leaderEntered.await(5, TimeUnit.SECONDS)).isTrue();
 
-            // Follower joins and times out after 40ms -> 503 CALENDAR_OVERLOADED, must NOT cancel leader's future
+            // Follower 1 joins and times out after 120ms -> 503 CALENDAR_OVERLOADED (must NOT cancel shared future!)
             assertThatThrownBy(() -> service.getPoolCalendar(2L, DAY_1))
                     .isInstanceOf(SlotLabDomainException.class)
                     .satisfies(ex -> {
@@ -324,13 +415,25 @@ class CalendarServiceCacheUnitTest {
                         assertThat(d.code()).isEqualTo("CALENDAR_OVERLOADED");
                     });
 
+            // Follower 2 joins AFTER Follower 1 timed out and shares the exact same non-cancelled future!
+            Future<CalendarService.PoolCalendarView> follower2Future = pool.submit(() -> service.getPoolCalendar(2L, DAY_1));
+            assertThat(secondFollowerJoined.await(5, TimeUnit.SECONDS)).isTrue();
+
             releaseLeader.countDown();
             CalendarService.PoolCalendarView leaderView = leaderFuture.get(5, TimeUnit.SECONDS);
+            CalendarService.PoolCalendarView follower2View = follower2Future.get(5, TimeUnit.SECONDS);
             assertThat(leaderView.day()).isEqualTo(DAY_1);
-            assertThat(cache.putCalls.get()).isEqualTo(1);
+            assertThat(follower2View.snapshotAt()).isEqualTo(leaderView.snapshotAt());
         } finally {
             pool.shutdownNow();
         }
+
+        assertThat(mapper.listCalls.get()).isEqualTo(1);
+        assertThat(cache.putCalls.get()).isEqualTo(1);
+        assertThat(counterValue(metrics, "slotlab.calendar.cache.requests", "outcome", "miss")).isEqualTo(1.0);
+        assertThat(counterValue(metrics, "slotlab.calendar.cache.requests", "outcome", "coalesced")).isEqualTo(1.0);
+        assertThat(counterValue(metrics, "slotlab.calendar.cache.requests", "outcome", "rejected_overload")).isEqualTo(1.0);
+        assertMetricConservation(metrics, 3);
     }
 
     @Test
@@ -349,10 +452,11 @@ class CalendarServiceCacheUnitTest {
         assertThat(mapper.listCalls.get()).isEqualTo(1);
         assertThat(cache.putCalls.get()).isZero();
         assertThat(counterValue(metrics, "slotlab.calendar.cache.requests", "outcome", "degraded_db")).isEqualTo(1.0);
+        assertMetricConservation(metrics, 1);
     }
 
     @Test
-    void ut07NotFoundPreservesDomainErrorCodeForFollowersAndDoesNotCacheNegativeEntry() throws Exception {
+    void ut07NotFoundPreservesDomainErrorCodeConservesMetricsAndDoesNotCacheNegativeEntry() throws Exception {
         StubCalendarMapper mapper = new StubCalendarMapper();
         mapper.existsFn = (poolId, day) -> false;
         InMemoryCalendarCache cache = new InMemoryCalendarCache();
@@ -399,5 +503,8 @@ class CalendarServiceCacheUnitTest {
             pool.shutdownNow();
         }
         assertThat(cache.putCalls.get()).isZero();
+        assertThat(counterValue(metrics, "slotlab.calendar.cache.requests", "outcome", "not_found")).isEqualTo(2.0);
+        assertThat(counterValue(metrics, "slotlab.calendar.cache.requests", "outcome", "coalesced")).isEqualTo(0.0);
+        assertMetricConservation(metrics, 2);
     }
 }

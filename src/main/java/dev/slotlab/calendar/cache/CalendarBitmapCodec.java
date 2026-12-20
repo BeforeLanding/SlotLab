@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -38,22 +39,59 @@ public class CalendarBitmapCodec {
     }
 
     public CalendarService.PoolCalendarView decode(String json) {
+        return decodeAndValidate(json, null);
+    }
+
+    public CalendarService.PoolCalendarView decodeAndValidate(String json, CalendarCacheKey expectedKey) {
         if (json == null || json.isBlank()) {
-            throw new IllegalArgumentException("Cached calendar payload is blank");
+            throw new CalendarCacheDecodeException("Cached calendar payload is blank");
         }
         Payload payload;
         try {
             payload = objectMapper.readValue(json, Payload.class);
         } catch (JsonProcessingException ex) {
-            throw new IllegalArgumentException("Invalid cached calendar JSON", ex);
+            throw new CalendarCacheDecodeException("Invalid cached calendar JSON", ex);
         }
-        if (payload == null || payload.day() == null || payload.snapshotAt() == null || payload.cards() == null) {
-            throw new IllegalArgumentException("Missing required fields in cached calendar payload");
+        if (payload == null
+                || payload.poolId() == null
+                || payload.poolId() <= 0
+                || payload.day() == null
+                || payload.snapshotAt() == null
+                || payload.cards() == null) {
+            throw new CalendarCacheDecodeException("Missing or invalid required fields in cached calendar payload");
         }
-        LocalDate day = LocalDate.parse(payload.day());
-        Instant snapshotAt = Instant.parse(payload.snapshotAt());
+
+        LocalDate day;
+        Instant snapshotAt;
+        try {
+            day = LocalDate.parse(payload.day());
+            snapshotAt = Instant.parse(payload.snapshotAt());
+        } catch (DateTimeParseException ex) {
+            throw new CalendarCacheDecodeException("Invalid temporal field in cached calendar payload", ex);
+        }
+
+        if (expectedKey != null) {
+            if (payload.poolId() != expectedKey.poolId() || !day.equals(expectedKey.day())) {
+                throw new CalendarCacheDecodeException(
+                        "Cached payload key mismatch: expected (" + expectedKey.poolId() + "," + expectedKey.day()
+                                + ") but got (" + payload.poolId() + "," + day + ")"
+                );
+            }
+        }
+
         List<CardAvailability> cards = new ArrayList<>(payload.cards().size());
-        for (CardBitmapEntry entry : payload.cards()) {
+        long previousCardId = Long.MIN_VALUE;
+        for (int idx = 0; idx < payload.cards().size(); idx++) {
+            CardBitmapEntry entry = payload.cards().get(idx);
+            if (entry == null || entry.cardId() == null || entry.cardId() <= 0) {
+                throw new CalendarCacheDecodeException("Invalid card entry at index " + idx);
+            }
+            if (entry.cardId() <= previousCardId) {
+                throw new CalendarCacheDecodeException(
+                        "Card IDs must be strictly ascending without duplicates at index " + idx + ": " + entry.cardId()
+                );
+            }
+            previousCardId = entry.cardId();
             cards.add(new CardAvailability(entry.cardId(), fromBitmapString(entry.bitmap())));
         }
         return new CalendarService.PoolCalendarView(payload.poolId(), day, snapshotAt, cards);
@@ -69,7 +107,7 @@ public class CalendarBitmapCodec {
 
     private static boolean[] fromBitmapString(String bitmap) {
         if (bitmap == null || bitmap.length() != SlotWindow.SLOTS_PER_DAY) {
-            throw new IllegalArgumentException(
+            throw new CalendarCacheDecodeException(
                     "Invalid bitmap length: expected " + SlotWindow.SLOTS_PER_DAY + ", got "
                             + (bitmap == null ? "null" : bitmap.length())
             );
@@ -82,15 +120,15 @@ public class CalendarBitmapCodec {
             } else if (c == '0') {
                 occupied[i] = false;
             } else {
-                throw new IllegalArgumentException("Invalid bitmap character at index " + i + ": " + c);
+                throw new CalendarCacheDecodeException("Invalid bitmap character at index " + i + ": " + c);
             }
         }
         return occupied;
     }
 
-    private record Payload(long poolId, String day, String snapshotAt, List<CardBitmapEntry> cards) {
+    private record Payload(Long poolId, String day, String snapshotAt, List<CardBitmapEntry> cards) {
     }
 
-    private record CardBitmapEntry(long cardId, String bitmap) {
+    private record CardBitmapEntry(Long cardId, String bitmap) {
     }
 }

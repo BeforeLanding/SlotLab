@@ -78,33 +78,56 @@ public class CalendarService {
 
     public PoolCalendarView getPoolCalendar(long poolId, LocalDate day) {
         long startNanos = System.nanoTime();
-        if (!calendarCache.isEnabled()) {
-            recordCacheRequest("bypass");
-            try {
-                return loadFromDatabase(poolId, day);
-            } finally {
-                recordReadDuration("direct_db", startNanos);
+        MetricOutcome metric = new MetricOutcome();
+        try {
+            if (!calendarCache.isEnabled()) {
+                return executeDirectRead(poolId, day, metric);
             }
+
+            CalendarCacheKey key = new CalendarCacheKey(poolId, day);
+            CalendarCache.CacheReadResult firstRead = calendarCache.get(key);
+            if (firstRead.status() == CalendarCache.ReadStatus.HIT) {
+                metric.set("hit", "cache_hit");
+                return firstRead.value();
+            }
+
+            boolean degraded = (firstRead.status() == CalendarCache.ReadStatus.ERROR);
+
+            CompletableFuture<PoolCalendarView> ownFuture = new CompletableFuture<>();
+            CompletableFuture<PoolCalendarView> existing = inFlight.putIfAbsent(key, ownFuture);
+            if (existing != null) {
+                loadObserver.onFollowerJoined(key);
+                return awaitFollower(existing, metric);
+            }
+
+            return executeAsLeader(key, ownFuture, degraded, metric);
+        } finally {
+            recordCacheRequest(metric.outcome);
+            recordReadDuration(metric.source, startNanos);
         }
+    }
 
-        CalendarCacheKey key = new CalendarCacheKey(poolId, day);
-        CalendarCache.CacheReadResult firstRead = calendarCache.get(key);
-        if (firstRead.status() == CalendarCache.ReadStatus.HIT) {
-            recordCacheRequest("hit");
-            recordReadDuration("cache_hit", startNanos);
-            return firstRead.value();
+    private PoolCalendarView executeDirectRead(long poolId, LocalDate day, MetricOutcome metric) {
+        try {
+            PoolCalendarView view = loadFromDatabase(poolId, day);
+            metric.set("bypass", "direct_db");
+            return view;
+        } catch (SlotLabDomainException ex) {
+            classifyDomainException(ex, metric);
+            throw ex;
+        } catch (RuntimeException | Error ex) {
+            metric.set("error", "error");
+            throw ex;
         }
+    }
 
-        boolean degraded = (firstRead.status() == CalendarCache.ReadStatus.ERROR);
-
-        CompletableFuture<PoolCalendarView> ownFuture = new CompletableFuture<>();
-        CompletableFuture<PoolCalendarView> existing = inFlight.putIfAbsent(key, ownFuture);
-        if (existing != null) {
-            loadObserver.onFollowerJoined(key);
-            recordCacheRequest("coalesced");
-            return awaitFollower(existing, startNanos);
-        }
-
+    private PoolCalendarView executeAsLeader(
+            CalendarCacheKey key,
+            CompletableFuture<PoolCalendarView> ownFuture,
+            boolean initialDegraded,
+            MetricOutcome metric
+    ) {
+        boolean degraded = initialDegraded;
         // Leader path: must complete ownFuture on ALL exits and remove(key, ownFuture) in finally
         try {
             loadObserver.onLeaderEntered(key);
@@ -114,8 +137,7 @@ public class CalendarService {
                 CalendarCache.CacheReadResult secondRead = calendarCache.get(key);
                 if (secondRead.status() == CalendarCache.ReadStatus.HIT) {
                     ownFuture.complete(secondRead.value());
-                    recordCacheRequest("hit");
-                    recordReadDuration("cache_hit", startNanos);
+                    metric.set("hit", "cache_hit");
                     return secondRead.value();
                 }
                 if (secondRead.status() == CalendarCache.ReadStatus.ERROR) {
@@ -130,8 +152,7 @@ public class CalendarService {
                         "Calendar database fallback concurrency limit exceeded"
                 );
                 ownFuture.completeExceptionally(overloaded);
-                recordCacheRequest("rejected_overload");
-                recordReadDuration("rejected", startNanos);
+                metric.set("rejected_overload", "rejected");
                 throw overloaded;
             }
 
@@ -139,7 +160,7 @@ public class CalendarService {
             PoolCalendarView loaded;
             try {
                 loadObserver.beforeDbLoad(key);
-                loaded = loadFromDatabase(poolId, day);
+                loaded = loadFromDatabase(key.poolId(), key.day());
             } finally {
                 dbLoadSemaphore.release();
             }
@@ -151,45 +172,49 @@ public class CalendarService {
 
             ownFuture.complete(loaded);
             if (degraded) {
-                recordCacheRequest("degraded_db");
-                recordReadDuration("degraded_db", startNanos);
+                metric.set("degraded_db", "degraded_db");
             } else {
-                recordCacheRequest("miss");
-                recordReadDuration("cache_miss", startNanos);
+                metric.set("miss", "cache_miss");
             }
             return loaded;
+        } catch (SlotLabDomainException ex) {
+            if (!ownFuture.isDone()) {
+                ownFuture.completeExceptionally(ex);
+            }
+            classifyDomainException(ex, metric);
+            throw ex;
         } catch (RuntimeException ex) {
             if (!ownFuture.isDone()) {
                 ownFuture.completeExceptionally(ex);
             }
+            metric.set("error", "error");
             throw ex;
         } catch (Error err) {
             if (!ownFuture.isDone()) {
                 ownFuture.completeExceptionally(err);
             }
+            metric.set("error", "error");
             throw err;
         } finally {
             inFlight.remove(key, ownFuture);
         }
     }
 
-    private PoolCalendarView awaitFollower(CompletableFuture<PoolCalendarView> shared, long startNanos) {
+    private PoolCalendarView awaitFollower(CompletableFuture<PoolCalendarView> shared, MetricOutcome metric) {
         try {
             PoolCalendarView view = shared.get(Math.max(1L, cacheProperties.getFollowerWaitTimeoutMs()), TimeUnit.MILLISECONDS);
-            recordReadDuration("coalesced", startNanos);
+            metric.set("coalesced", "coalesced");
             return view;
         } catch (TimeoutException ex) {
             // Never cancel the shared future; other threads/leader continue unaffected
-            recordCacheRequest("rejected_overload");
-            recordReadDuration("rejected", startNanos);
+            metric.set("rejected_overload", "rejected");
             throw SlotLabDomainException.serviceUnavailable(
                     "CALENDAR_OVERLOADED",
                     "Timed out waiting for coalesced calendar load"
             );
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            recordCacheRequest("rejected_overload");
-            recordReadDuration("rejected", startNanos);
+            metric.set("rejected_overload", "rejected");
             throw SlotLabDomainException.serviceUnavailable(
                     "CALENDAR_OVERLOADED",
                     "Interrupted while waiting for coalesced calendar load"
@@ -197,10 +222,10 @@ public class CalendarService {
         } catch (ExecutionException ex) {
             Throwable cause = ex.getCause();
             if (cause instanceof SlotLabDomainException domainEx) {
-                recordReadDuration(domainEx.httpStatus() == 503 ? "rejected" : "coalesced", startNanos);
+                classifyDomainException(domainEx, metric);
                 throw domainEx;
             }
-            recordReadDuration("coalesced", startNanos);
+            metric.set("error", "error");
             if (cause instanceof RuntimeException runtimeEx) {
                 throw runtimeEx;
             }
@@ -208,6 +233,16 @@ public class CalendarService {
                 throw error;
             }
             throw new IllegalStateException("Coalesced calendar load failed", cause);
+        }
+    }
+
+    private static void classifyDomainException(SlotLabDomainException ex, MetricOutcome metric) {
+        if (ex.httpStatus() == 503) {
+            metric.set("rejected_overload", "rejected");
+        } else if (ex.httpStatus() == 404) {
+            metric.set("not_found", "not_found");
+        } else {
+            metric.set("error", "error");
         }
     }
 
@@ -257,6 +292,16 @@ public class CalendarService {
                 .tag("source", source)
                 .register(meterRegistry)
                 .record(System.nanoTime() - startNanos, TimeUnit.NANOSECONDS);
+    }
+
+    private static final class MetricOutcome {
+        String outcome = "error";
+        String source = "error";
+
+        void set(String outcome, String source) {
+            this.outcome = outcome;
+            this.source = source;
+        }
     }
 
     public record PoolCalendarView(

@@ -51,9 +51,11 @@ public class RedisCalendarCache implements CalendarCache, CalendarCacheInvalidat
             return CacheReadResult.miss();
         }
         try {
-            return CacheReadResult.hit(codec.decode(raw));
-        } catch (IllegalArgumentException ex) {
+            return CacheReadResult.hit(codec.decodeAndValidate(raw, key));
+        } catch (CalendarCacheDecodeException ex) {
+            recordRedisError("decode");
             log.warn("calendar.cache.decode failed key={} reason={}", key.redisKey(), ex.getMessage());
+            // Treat corrupt/mismatched payload as miss without DEL so we never delete a fresher write
             return CacheReadResult.miss();
         }
     }

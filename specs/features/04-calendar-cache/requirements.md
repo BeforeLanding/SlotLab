@@ -99,11 +99,11 @@
 
 ## 5. 低基数可观测性指标与统计口径
 
-- `slotlab.calendar.cache.requests`（Counter，标签 `outcome=hit|miss|coalesced|degraded_db|rejected_overload|bypass`）；
+- `slotlab.calendar.cache.requests`（Counter，标签 `outcome=hit|miss|coalesced|degraded_db|rejected_overload|not_found|error|bypass`；每次进入 `getPoolCalendar` 恰好记录 1 次，`coalesced` 仅计成功共享结果的请求）；
 - `slotlab.calendar.cache.invalidation`（Counter，标签 `outcome=ok|error`）；
-- `slotlab.calendar.cache.redis_errors`（Counter，标签 `op=get|set|del`）；
+- `slotlab.calendar.cache.redis_errors`（Counter，标签 `op=get|set|del|decode`；解码失败或 `poolId`/`day` 与请求 Key 不一致时记 `op=decode` 并按 miss 回源覆盖，不额外执行 `DEL`）；
 - `slotlab.calendar.db_load.duration`（Timer，标签 `outcome=ok|not_found|error`）；
-- `slotlab.calendar.read.duration`（Timer，标签 `source=cache_hit|cache_miss|coalesced|degraded_db|direct_db|rejected`）；
+- `slotlab.calendar.read.duration`（Timer，标签 `source=cache_hit|cache_miss|coalesced|degraded_db|direct_db|rejected|not_found|error`；每次进入 `getPoolCalendar` 恰好记录 1 次，与 `requests` 总计数严格守恒）；
 - **统计口径约定**：
   - 热读验证断言 **`slotlab.calendar.db_load` 增量 `== 0`**（允许 `CalendarController` 每次请求校验 `MemberAuthResolver` 查库）；
   - MySQL `Com_select` 作为数据库整体观测指标（含成员认证与伴随写入），**不等同于日历加载次数**；
