@@ -67,9 +67,14 @@
 ## 3. 观测指标与锁等待诊断规范（§5.5）
 
 1. **低基数 Micrometer 指标（A/B/C 保持完全一致采样配置）**：
-   - `slotlab.booking.operation`（Timer，已有，按 `strategy=v1_pool|v2_card|v2_card_hashed`、`operation`、`outcome` 区分）；
-   - `slotlab.booking.stage.duration`（Timer，标签 `strategy`、`operation`、`stage=member_lock|schedule_lock|candidate_query|post_lock_check|write_commit`）；
-   - `slotlab.booking.reselect`（Counter，标签 `strategy`、`reason=slot_taken|deadlock|lock_timeout`）；
+   - `slotlab.booking.operation`（Timer，已有，按 `strategy=v1_pool|v2_card|v2_card_hashed`、`operation`、`outcome` 区分；注明 `hold` 在请求参数与 `SlotWindow` 解析校验通过后开始记录）；
+   - `slotlab.booking.stage.duration`（Timer，标签 `strategy`、`operation`、`stage=member_lock|schedule_lock|candidate_query|post_lock_check|write_sql|tx_total`）：
+     - `write_sql` 仅记录事务内写入阶段 SQL（`insertReservation + batchInsertSlotClaims`）耗时，不含提交；
+     - `tx_total` 在 `TransactionTemplate.execute` 外部计时，记录单次事务尝试总耗时（含真实 `COMMIT` 或 `ROLLBACK`，排除两次尝试之间的退避等待）；
+   - `slotlab.booking.retry`（Counter，标签 `strategy`、`operation=hold|confirm|cancel|expire`、`reason=slot_taken|deadlock|lock_timeout`）：**仅在实际进入下一次尝试时递增**，最后一次耗尽预算的失败冲突不再计入（例如 `V2-BUSY` 连续 3 次冲突得到 `2` 次重试、`1` 个发生重试的请求、`1` 个 `503`）；
+   - `slotlab.booking.hold.retried_requests`（Counter，标签 `strategy`、`outcome=created|replayed|conflict|busy|rejected|error`）：聚合 `slot_taken`、死锁与锁超时，每次 `hold` 请求只要实际进入过至少 1 次重试即加 `1`，在压测报告中定义为 **「创建请求重试率」**；
+   - `slotlab.booking.hold.reselected_requests`（Counter，标签 `strategy`、`outcome=created|replayed|conflict|busy|rejected|error`）：仅计因 `slot_taken` 实际进入过至少 1 次下一次尝试的 `hold` 请求，在压测报告中定义为 **「选卡重选率」**；
+   - **分子分母口径**：上述两个请求级比率的分子与分母均按**同一服务端范围和同一测量窗口**取数，汇总两实例的计数增量；分母沿用 `slotlab.booking.operation` 的 `hold` 计数（参数校验通过后记录），报告中明确注明该范围；
    - `slotlab.booking.card.assigned`（Counter，标签 `strategy`、`pool`、`card`，仅用于观察固定小卡池下的按卡分布，严禁出现 `userId/reservationId/idemKey` 标签）。
    - HikariCP 默认池指标（`hikaricp.connections.active`、`pending`、`acquire`）经 `/actuator/prometheus` 暴露。
 2. **MySQL 锁等待采样**：

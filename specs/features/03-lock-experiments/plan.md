@@ -21,12 +21,12 @@
   4. `BookingService` 演进：
      - 按 `LockStrategy` 路由 V1 池锁与 V2 单卡锁；V2 `hold` 实现“无锁快照选卡 → 锁 `card_day` → 复核窗口 → 锁后复查 `slot_claim` → 冲突回滚重选”；任一次新事务全池快照真无卡立返 `409 NO_CONTIGUOUS_CARD`，仅因争用/锁异常耗尽 3 次总预算返 `503 RESOURCE_BUSY`；
      - V2 `confirm`、`cancel`、`expireById`/`replayExpireById` 统一切换为 `lab_member → card_day → reservation → expiry_failure`；`ExpiryWorker.recordFailure` 保持 `reservation → expiry_failure` 不回头加锁；
-     - 新增低基数 Micrometer 指标：`slotlab.booking.stage.duration`、`slotlab.booking.reselect`、`slotlab.booking.card.assigned`；
+     - 新增低基数 Micrometer 指标：`slotlab.booking.stage.duration`（含 `write_sql` 与 `tx_total`）、`slotlab.booking.retry`、`slotlab.booking.hold.retried_requests`、`slotlab.booking.hold.reselected_requests`、`slotlab.booking.card.assigned`；
      - 轻量钩子 `BookingAttemptObserver`（默认 no-op）供 `T13` 在“无锁预读后、拿 `card_day` 锁前”精准同步。
   5. **Group 1 先红后绿集成验证（`V2CardLockCoreIT`）**：
-     - **`T13` 核心锁后复查与重选**（A 预读卡 21 暂停 → B 占卡 21 提交 → 放行 A 锁后复查命中冲突 → 回滚重选卡 22 返回 `201`，核验 `reselect` 计数）；
+     - **`T13` 核心锁后复查与重选**（A 预读卡 21 暂停 → B 占卡 21 提交 → 放行 A 锁后复查命中冲突 → 回滚重选卡 22 返回 `201`，核验 `booking.retry`、`hold.retried_requests` 与 `hold.reselected_requests` 计数）；
      - **先撞卡、重试时全池确实无卡 → `409 NO_CONTIGUOUS_CARD`**（A 预读卡 21 暂停 → B 占卡 21 且 C 占卡 22 → 放行 A 重试发现全池无卡立返 `409` 而非 `503`）；
-     - **`V2-BUSY` 连续 3 次锁前撞卡耗尽预算 → `503 RESOURCE_BUSY`**（每次预读均有空闲卡，断言目标请求 0 残留且竞争者已提交记录完好）+ Prometheus 指标名与低基数标签核验。
+     - **`V2-BUSY` 连续 3 次锁前撞卡耗尽预算 → `503 RESOURCE_BUSY`**（每次预读均有空闲卡，断言 `2` 次重试、`1` 个重试/重选请求、`1` 个 `503`，目标请求 0 残留且竞争者已提交记录完好）+ Prometheus 指标名与低基数标签核验。
 - **提交边界**：`feat(m3): add V2 card-level lock strategy, cyclic hash allocator, stage metrics, and T13 core tests`
 
 ---

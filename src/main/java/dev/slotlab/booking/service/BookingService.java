@@ -28,6 +28,7 @@ import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.SQLException;
@@ -90,8 +91,9 @@ public class BookingService {
         SlotWindow window = SlotWindow.parse(request.start(), request.minutes());
 
         String outcome = "error";
+        RetryTracker retryTracker = new RetryTracker();
         try {
-            HoldResult result = executeWithRetry("hold", poolId, attempt -> {
+            HoldResult result = executeWithRetry("hold", poolId, retryTracker, attempt -> {
                 try {
                     return lockStrategy.isCardLevel()
                             ? executeHoldAttemptV2(userId, idemKey, poolId, window, attempt)
@@ -115,11 +117,17 @@ public class BookingService {
             throw domainEx;
         } finally {
             recordTimer("hold", outcome, startNanos);
+            if (retryTracker.hadAnyRetry()) {
+                recordHoldRetriedRequest(outcome);
+            }
+            if (retryTracker.hadSlotTakenRetry()) {
+                recordHoldReselectedRequest(outcome);
+            }
         }
     }
 
     private HoldResult executeHoldAttemptV1(long userId, IdempotencyKey idemKey, long poolId, SlotWindow window) {
-        HoldResult result = readCommittedTx.execute(status -> {
+        HoldResult result = executeReadCommittedTx("hold", status -> {
             // 1. Lock member row first (global DAG root) and verify eligibility
             long tMember = System.nanoTime();
             Boolean enabled = bookingMapper.lockMemberEnabledForUpdate(userId);
@@ -173,7 +181,7 @@ public class BookingService {
     }
 
     private HoldResult executeHoldAttemptV2(long userId, IdempotencyKey idemKey, long poolId, SlotWindow window, int attempt) {
-        HoldResult result = readCommittedTx.execute(status -> {
+        HoldResult result = executeReadCommittedTx("hold", status -> {
             // 1. Lock member row first (global DAG root) and verify eligibility
             long tMember = System.nanoTime();
             Boolean enabled = bookingMapper.lockMemberEnabledForUpdate(userId);
@@ -305,7 +313,7 @@ public class BookingService {
                     "Expected " + window.nSlots() + " slot_claim rows inserted, got " + claimsInserted
             );
         }
-        recordStage("hold", "write_commit", tWrite);
+        recordStage("hold", "write_sql", tWrite);
 
         ReservationRecord created = new ReservationRecord(
                 reservationId,
@@ -337,7 +345,7 @@ public class BookingService {
         String outcome = "error";
         try {
             ReservationRoute route = requireOwnedRoute(userId, reservationId);
-            TransitionResult result = executeWithRetry("confirm", route.poolId(),
+            TransitionResult result = executeWithRetry("confirm", route.poolId(), null,
                     attempt -> executeConfirmAttempt(userId, route));
             outcome = result.outcome().metricOutcome();
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
@@ -353,7 +361,7 @@ public class BookingService {
     }
 
     private TransitionResult executeConfirmAttempt(long userId, ReservationRoute route) {
-        TransitionResult result = readCommittedTx.execute(status -> {
+        TransitionResult result = executeReadCommittedTx("confirm", status -> {
             // Global lock order: lab_member -> (pool_day | card_day) -> reservation
             long tMember = System.nanoTime();
             Boolean enabled = bookingMapper.lockMemberEnabledForUpdate(userId);
@@ -402,7 +410,7 @@ public class BookingService {
         String outcome = "error";
         try {
             ReservationRoute route = requireOwnedRoute(userId, reservationId);
-            TransitionResult result = executeWithRetry("cancel", route.poolId(),
+            TransitionResult result = executeWithRetry("cancel", route.poolId(), null,
                     attempt -> executeCancelAttempt(userId, route));
             outcome = result.outcome().metricOutcome();
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
@@ -418,7 +426,7 @@ public class BookingService {
     }
 
     private TransitionResult executeCancelAttempt(long userId, ReservationRoute route) {
-        TransitionResult result = readCommittedTx.execute(status -> {
+        TransitionResult result = executeReadCommittedTx("cancel", status -> {
             // Global lock order: lab_member -> (pool_day | card_day) -> reservation
             long tMember = System.nanoTime();
             Boolean enabled = bookingMapper.lockMemberEnabledForUpdate(userId);
@@ -490,7 +498,7 @@ public class BookingService {
                 outcome = ExpireOutcome.NOT_FOUND.metricOutcome();
                 return ExpireOutcome.NOT_FOUND;
             }
-            ExpireOutcome result = executeWithRetry("expire", route.poolId(),
+            ExpireOutcome result = executeWithRetry("expire", route.poolId(), null,
                     attempt -> executeExpireAttempt(route, scanCutoff, bypassIsolation));
             outcome = result.metricOutcome();
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
@@ -503,7 +511,7 @@ public class BookingService {
     }
 
     private ExpireOutcome executeExpireAttempt(ReservationRoute route, Instant scanCutoff, boolean bypassIsolation) {
-        ExpireOutcome result = readCommittedTx.execute(status -> {
+        ExpireOutcome result = executeReadCommittedTx("expire", status -> {
             // Global lock order: lab_member -> (pool_day | card_day) -> reservation -> expiry_failure
             // Disabled members must still have expired holds released.
             bookingMapper.lockMemberEnabledForUpdate(route.userId());
@@ -586,13 +594,25 @@ public class BookingService {
         );
     }
 
-    private <T> T executeWithRetry(String operation, long poolId, IntFunction<T> action) {
+    private <T> T executeReadCommittedTx(String operation, TransactionCallback<T> callback) {
+        long tTx = System.nanoTime();
+        try {
+            return readCommittedTx.execute(callback);
+        } finally {
+            recordStage(operation, "tx_total", tTx);
+        }
+    }
+
+    private <T> T executeWithRetry(String operation, long poolId, RetryTracker tracker, IntFunction<T> action) {
         for (int attempt = 1; attempt <= MAX_TRANSIENT_RETRIES + 1; attempt++) {
             try {
                 return action.apply(attempt);
             } catch (CardContentionRetryException ex) {
-                recordReselect("slot_taken");
                 if (attempt <= MAX_TRANSIENT_RETRIES) {
+                    recordRetry(operation, "slot_taken");
+                    if (tracker != null) {
+                        tracker.markSlotTakenRetry();
+                    }
                     log.debug("booking.{} card contention reselect poolId={} cardId={} attempt={}",
                             operation, poolId, ex.cardId(), attempt);
                     sleepWithJitter();
@@ -602,8 +622,11 @@ public class BookingService {
             } catch (RuntimeException ex) {
                 String transientReason = classifyTransientLockException(ex);
                 if (transientReason != null) {
-                    recordReselect(transientReason);
                     if (attempt <= MAX_TRANSIENT_RETRIES) {
+                        recordRetry(operation, transientReason);
+                        if (tracker != null) {
+                            tracker.markAnyRetry();
+                        }
                         log.warn("booking.{} transient lock conflict poolId={} attempt={} reason={}",
                                 operation, poolId, attempt, transientReason);
                         sleepWithJitter();
@@ -635,10 +658,27 @@ public class BookingService {
                 .record(System.nanoTime() - startNanos, TimeUnit.NANOSECONDS);
     }
 
-    private void recordReselect(String reason) {
-        Counter.builder("slotlab.booking.reselect")
+    private void recordRetry(String operation, String reason) {
+        Counter.builder("slotlab.booking.retry")
                 .tag("strategy", lockStrategy.metricTag())
+                .tag("operation", operation)
                 .tag("reason", reason)
+                .register(meterRegistry)
+                .increment();
+    }
+
+    private void recordHoldRetriedRequest(String outcome) {
+        Counter.builder("slotlab.booking.hold.retried_requests")
+                .tag("strategy", lockStrategy.metricTag())
+                .tag("outcome", outcome)
+                .register(meterRegistry)
+                .increment();
+    }
+
+    private void recordHoldReselectedRequest(String outcome) {
+        Counter.builder("slotlab.booking.hold.reselected_requests")
+                .tag("strategy", lockStrategy.metricTag())
+                .tag("outcome", outcome)
                 .register(meterRegistry)
                 .increment();
     }
@@ -703,6 +743,28 @@ public class BookingService {
             Thread.sleep(ThreadLocalRandom.current().nextLong(20L, 65L));
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
+        }
+    }
+
+    private static final class RetryTracker {
+        private boolean anyRetry;
+        private boolean slotTakenRetry;
+
+        void markAnyRetry() {
+            this.anyRetry = true;
+        }
+
+        void markSlotTakenRetry() {
+            this.anyRetry = true;
+            this.slotTakenRetry = true;
+        }
+
+        boolean hadAnyRetry() {
+            return anyRetry;
+        }
+
+        boolean hadSlotTakenRetry() {
+            return slotTakenRetry;
         }
     }
 

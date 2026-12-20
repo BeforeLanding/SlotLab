@@ -111,10 +111,27 @@ class V2CardLockCoreIT extends MySqlIntegrationTestBase {
         return http.send(req, HttpResponse.BodyHandlers.ofString());
     }
 
-    private double reselectSlotTakenCount() {
-        Counter c = meterRegistry.find("slotlab.booking.reselect")
+    private double holdSlotTakenRetryCount() {
+        Counter c = meterRegistry.find("slotlab.booking.retry")
                 .tag("strategy", "v2_card")
+                .tag("operation", "hold")
                 .tag("reason", "slot_taken")
+                .counter();
+        return c == null ? 0.0 : c.count();
+    }
+
+    private double holdRetriedRequestCount(String outcome) {
+        Counter c = meterRegistry.find("slotlab.booking.hold.retried_requests")
+                .tag("strategy", "v2_card")
+                .tag("outcome", outcome)
+                .counter();
+        return c == null ? 0.0 : c.count();
+    }
+
+    private double holdReselectedRequestCount(String outcome) {
+        Counter c = meterRegistry.find("slotlab.booking.hold.reselected_requests")
+                .tag("strategy", "v2_card")
+                .tag("outcome", outcome)
                 .counter();
         return c == null ? 0.0 : c.count();
     }
@@ -124,7 +141,9 @@ class V2CardLockCoreIT extends MySqlIntegrationTestBase {
         String body = """
                 {"poolId":2,"start":"2027-01-06T10:00:00+08:00","minutes":60}
                 """;
-        double reselectBefore = reselectSlotTakenCount();
+        double retryBefore = holdSlotTakenRetryCount();
+        double retriedBefore = holdRetriedRequestCount("created");
+        double reselectedBefore = holdReselectedRequestCount("created");
 
         CountDownLatch aSelectedCard21 = new CountDownLatch(1);
         CountDownLatch allowAToProceed = new CountDownLatch(1);
@@ -160,11 +179,13 @@ class V2CardLockCoreIT extends MySqlIntegrationTestBase {
             pool.shutdownNow();
         }
 
-        assertThat(reselectSlotTakenCount() - reselectBefore).isEqualTo(1.0);
+        assertThat(holdSlotTakenRetryCount() - retryBefore).isEqualTo(1.0);
+        assertThat(holdRetriedRequestCount("created") - retriedBefore).isEqualTo(1.0);
+        assertThat(holdReselectedRequestCount("created") - reselectedBefore).isEqualTo(1.0);
         assertThat(reconciler.reconcile(clock.now()).isClean()).isTrue();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM reservation", Integer.class)).isEqualTo(2);
 
-        // Verify Prometheus endpoint exposes expected low-cardinality stage/reselect/card metrics
+        // Verify Prometheus endpoint exposes expected low-cardinality stage/retry/card metrics
         HttpRequest promReq = HttpRequest.newBuilder()
                 .uri(URI.create("http://localhost:" + port + "/actuator/prometheus"))
                 .GET()
@@ -173,7 +194,12 @@ class V2CardLockCoreIT extends MySqlIntegrationTestBase {
         assertThat(promResp.statusCode()).isEqualTo(200);
         assertThat(promResp.body())
                 .contains("slotlab_booking_stage_duration_seconds")
-                .contains("slotlab_booking_reselect_total")
+                .contains("stage=\"write_sql\"")
+                .contains("stage=\"tx_total\"")
+                .doesNotContain("stage=\"write_commit\"")
+                .contains("slotlab_booking_retry_total")
+                .contains("slotlab_booking_hold_retried_requests_total")
+                .contains("slotlab_booking_hold_reselected_requests_total")
                 .contains("slotlab_booking_card_assigned_total")
                 .doesNotContain("idemKey=")
                 .doesNotContain("userId=");
@@ -184,6 +210,9 @@ class V2CardLockCoreIT extends MySqlIntegrationTestBase {
         String body = """
                 {"poolId":2,"start":"2027-01-06T10:00:00+08:00","minutes":60}
                 """;
+        double retryBefore = holdSlotTakenRetryCount();
+        double retriedBefore = holdRetriedRequestCount("conflict");
+        double reselectedBefore = holdReselectedRequestCount("conflict");
         CountDownLatch aSelectedCard21 = new CountDownLatch(1);
         CountDownLatch allowAToProceed = new CountDownLatch(1);
         observer.set((userId, idemKey, attempt, chosenCardId) -> {
@@ -217,7 +246,10 @@ class V2CardLockCoreIT extends MySqlIntegrationTestBase {
             pool.shutdownNow();
         }
 
-        // B and C remain intact; A left 0 rows
+        // B and C remain intact; A left 0 rows and recorded 1 retry + 1 conflict retried/reselected request
+        assertThat(holdSlotTakenRetryCount() - retryBefore).isEqualTo(1.0);
+        assertThat(holdRetriedRequestCount("conflict") - retriedBefore).isEqualTo(1.0);
+        assertThat(holdReselectedRequestCount("conflict") - reselectedBefore).isEqualTo(1.0);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM reservation WHERE user_id = 101", Integer.class)).isZero();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM reservation WHERE user_id IN (102, 103)", Integer.class)).isEqualTo(2);
         assertThat(reconciler.reconcile(clock.now()).isClean()).isTrue();
@@ -233,7 +265,9 @@ class V2CardLockCoreIT extends MySqlIntegrationTestBase {
         String body = """
                 {"poolId":2,"start":"2027-01-06T10:00:00+08:00","minutes":60}
                 """;
-        double reselectBefore = reselectSlotTakenCount();
+        double retryBefore = holdSlotTakenRetryCount();
+        double retriedBefore = holdRetriedRequestCount("busy");
+        double reselectedBefore = holdReselectedRequestCount("busy");
 
         CountDownLatch[] selected = {new CountDownLatch(1), new CountDownLatch(1), new CountDownLatch(1)};
         CountDownLatch[] release = {new CountDownLatch(1), new CountDownLatch(1), new CountDownLatch(1)};
@@ -270,7 +304,10 @@ class V2CardLockCoreIT extends MySqlIntegrationTestBase {
             pool.shutdownNow();
         }
 
-        assertThat(reselectSlotTakenCount() - reselectBefore).isEqualTo(3.0);
+        // 3 conflicted attempts -> 2 actual retries, 1 retried/reselected busy request, 1 HTTP 503
+        assertThat(holdSlotTakenRetryCount() - retryBefore).isEqualTo(2.0);
+        assertThat(holdRetriedRequestCount("busy") - retriedBefore).isEqualTo(1.0);
+        assertThat(holdReselectedRequestCount("busy") - reselectedBefore).isEqualTo(1.0);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM reservation WHERE user_id = 101", Integer.class)).isZero();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM slot_claim WHERE user_id = 101", Integer.class)).isZero();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM reservation WHERE user_id IN (102, 103, 104)", Integer.class)).isEqualTo(3);
