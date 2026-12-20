@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Deterministic summarizer for SlotLab M3 A/B/C lock-granularity benchmarks.
 
-Reads raw per-round outputs produced by scripts/bench/run-bench.ps1:
-  - k6-summary.json
+Reads manifest.json and raw per-round outputs produced by scripts/bench/run-bench.ps1:
+  - manifest.json (drives the expected scenario x strategy x round matrix)
+  - raw/<scenario>/<strategy>/<round>/k6-summary.json
   - prom-app1-before.txt, prom-app1-after.txt
   - prom-app2-before.txt, prom-app2-after.txt
   - db-summary.json
@@ -11,11 +12,13 @@ Reads raw per-round outputs produced by scripts/bench/run-bench.ps1:
   - lock-waits.jsonl (non-hotspot scenarios)
   - hotspot-rounds.json (hotspot scenario)
 
-Enforces strict M3 evidence and statistical rules:
+Enforces strict M3 evidence, completeness, and statistical rules:
+  - Generates the expected (scenario x strategy x round) checklist from manifest.json.
   - Distinguishes "measured 0", "sample failed", and "missing file".
-  - Any round with missing required evidence, failed lock-wait sampling, DB/k6 mismatch,
-    hotspot sub-round failure, or reconciler failure is marked INVALID and EXCLUDED
-    from strategy-level median aggregation.
+  - Any missing expected round, missing evidence file, failed lock-wait sampling,
+    DB/k6 mismatch, incomplete/duplicate/failed hotspot sub-rounds, reconciler failure,
+    or A/B/C request-input mismatch marks the affected round / comparison group INVALID
+    and EXCLUDES it from strategy-level comparison.
   - Throughput wording: fixed arrival window initiated holds completed including
     gracefulStop / arrival window seconds (cross-checked against DB distinct IDs).
   - P99 reported ONLY for HTTP 201 holds with sample count >= 100.
@@ -23,7 +26,6 @@ Enforces strict M3 evidence and statistical rules:
     (booking.operation{operation="hold"} delta across both instances, post-validation).
   - Hold card-reselect rate = (hold.reselected_requests delta across both instances) /
     (booking.operation{operation="hold"} delta across both instances, post-validation).
-  - Verifies identical request keys (runTag + seed + sampleIdemKeys) across A/B/C.
 """
 
 from __future__ import annotations
@@ -38,6 +40,13 @@ from pathlib import Path
 from typing import Any
 
 MIN_P99_SAMPLES = 100
+SCENARIO_SLUGS = {
+    "multi-card": "same-pool-multi-card",
+    "same-pool-multi-card": "same-pool-multi-card",
+    "mixed": "mixed-lengths",
+    "mixed-lengths": "mixed-lengths",
+    "hotspot": "hotspot",
+}
 PROM_LINE_RE = re.compile(
     r'^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{([^}]*)\})?\s+([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?|NaN|\+Inf|-Inf)$'
 )
@@ -141,6 +150,75 @@ def parse_duration_seconds(raw: Any) -> float:
     return float(text)
 
 
+def parse_csv_or_list(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, list):
+        out: list[str] = []
+        for item in raw:
+            out.extend(p.strip() for p in str(item).split(",") if p.strip())
+        return out
+    return [p.strip() for p in str(raw).split(",") if p.strip()]
+
+
+def build_expected_matrix(manifest: dict[str, Any]) -> tuple[list[tuple[str, str, str]], dict[str, Any]]:
+    """Build expected (scenario_slug, strategy, round_name) triples from manifest.json."""
+    if not manifest:
+        return [], {"status": "MISSING", "expected_count": 0, "expected_strategies": [], "expected_hotspot_rounds": None}
+
+    raw_scenarios = parse_csv_or_list(manifest.get("scenarios"))
+    strategies = parse_csv_or_list(manifest.get("strategies"))
+    rounds_raw = manifest.get("rounds")
+    hotspot_rounds_raw = manifest.get("hotspot_rounds")
+
+    if not raw_scenarios or not strategies or not isinstance(rounds_raw, int) or rounds_raw < 1:
+        return [], {
+            "status": "INVALID",
+            "expected_count": 0,
+            "expected_strategies": strategies,
+            "expected_hotspot_rounds": hotspot_rounds_raw,
+        }
+
+    scenarios: list[str] = []
+    for s in raw_scenarios:
+        slug = SCENARIO_SLUGS.get(s)
+        if slug is None:
+            return [], {
+                "status": "INVALID",
+                "error": f"unknown_scenario:{s}",
+                "expected_count": 0,
+                "expected_strategies": strategies,
+                "expected_hotspot_rounds": hotspot_rounds_raw,
+            }
+        if slug not in scenarios:
+            scenarios.append(slug)
+
+    if "hotspot" in scenarios and (not isinstance(hotspot_rounds_raw, int) or hotspot_rounds_raw < 1):
+        return [], {
+            "status": "INVALID",
+            "error": "missing_or_invalid_hotspot_rounds",
+            "expected_count": 0,
+            "expected_strategies": strategies,
+            "expected_hotspot_rounds": hotspot_rounds_raw,
+        }
+
+    expected: list[tuple[str, str, str]] = []
+    for scenario in scenarios:
+        round_names = ["round-1"] if scenario == "hotspot" else [f"round-{i}" for i in range(1, rounds_raw + 1)]
+        for round_name in round_names:
+            for strategy in strategies:
+                expected.append((scenario, strategy, round_name))
+
+    return expected, {
+        "status": "OK",
+        "expected_count": len(expected),
+        "expected_scenarios": scenarios,
+        "expected_strategies": strategies,
+        "expected_rounds": rounds_raw,
+        "expected_hotspot_rounds": hotspot_rounds_raw,
+    }
+
+
 def k6_counter(metrics: dict[str, Any], name: str) -> int:
     entry = metrics.get(name)
     if not entry:
@@ -205,7 +283,6 @@ def summarize_lock_waits(jsonl_path: Path) -> dict[str, Any]:
             errors.append(f"invalid_json: {ex}")
             continue
 
-        # Explicit query_ok check (default False if omitted so legacy/broken lines cannot fake 0 waits)
         query_ok = rec.get("query_ok")
         if query_ok is not True:
             failed_ticks += 1
@@ -231,11 +308,7 @@ def summarize_lock_waits(jsonl_path: Path) -> dict[str, Any]:
                 age_i = int(age)
                 max_age = age_i if max_age is None else max(max_age, age_i)
 
-    if ticks == 0 or failed_ticks > 0:
-        status = "FAILED"
-    else:
-        status = "OK"
-
+    status = "OK" if (ticks > 0 and failed_ticks == 0) else "FAILED"
     return {
         "status": status,
         "sample_ticks": ticks,
@@ -281,9 +354,17 @@ def parse_reconcile_sql_clean(sql_out_path: Path) -> dict[str, Any]:
     return {"status": "FAILED", "present": True, "clean": False, "details": "unparsed reconcile-sql.txt"}
 
 
-def summarize_hotspot_rounds(hs_path: Path) -> dict[str, Any]:
+def summarize_hotspot_rounds(hs_path: Path, expected_hotspot_rounds: int | None = None) -> dict[str, Any]:
     if not hs_path.exists():
-        return {"status": "MISSING", "present": False, "all_passed": False, "total_rounds": 0, "passed_rounds": 0, "failed_rounds": 0}
+        return {
+            "status": "MISSING",
+            "present": False,
+            "all_passed": False,
+            "expected_rounds": expected_hotspot_rounds,
+            "total_rounds": 0,
+            "passed_rounds": 0,
+            "failed_rounds": 0,
+        }
     try:
         data = json.loads(hs_path.read_text(encoding="utf-8-sig"))
     except json.JSONDecodeError as ex:
@@ -293,6 +374,21 @@ def summarize_hotspot_rounds(hs_path: Path) -> dict[str, Any]:
     if not isinstance(rounds_list, list) or not rounds_list:
         return {"status": "FAILED", "present": True, "all_passed": False, "error": "empty hotspot rounds list"}
 
+    declared_total = data.get("total_rounds")
+    target_total = expected_hotspot_rounds if expected_hotspot_rounds is not None else declared_total
+    if not isinstance(target_total, int) or target_total < 1:
+        return {
+            "status": "FAILED",
+            "present": True,
+            "all_passed": False,
+            "error": "missing_expected_hotspot_rounds",
+        }
+
+    integrity_errors: list[str] = []
+    if declared_total is not None and declared_total != target_total:
+        integrity_errors.append(f"declared_total_mismatch:{declared_total}!={target_total}")
+
+    sub_ids: list[Any] = []
     checked_passed = 0
     checked_failed = 0
     sum_201 = 0
@@ -301,6 +397,7 @@ def summarize_hotspot_rounds(hs_path: Path) -> dict[str, Any]:
     sum_unexpected = 0
     sum_timeout = 0
     for item in rounds_list:
+        sub_ids.append(item.get("sub_round"))
         db_res = item.get("db_reservations")
         db_claims = item.get("db_slot_claims")
         k201 = int(item.get("k6_201", 0))
@@ -322,14 +419,27 @@ def summarize_hotspot_rounds(hs_path: Path) -> dict[str, Any]:
         sum_unexpected += unexp
         sum_timeout += kTo
 
-    all_passed = (checked_failed == 0 and checked_passed == len(rounds_list))
+    expected_id_set = set(range(1, target_total + 1))
+    valid_int_ids = [x for x in sub_ids if isinstance(x, int) and not isinstance(x, bool)]
+    if len(valid_int_ids) != len(sub_ids):
+        integrity_errors.append("non_integer_sub_round_id")
+    if len(valid_int_ids) != len(set(valid_int_ids)):
+        integrity_errors.append("duplicate_sub_round_ids")
+    if len(rounds_list) != target_total or set(valid_int_ids) != expected_id_set:
+        integrity_errors.append(
+            f"sub_round_set_mismatch:expected=1..{target_total},got={sorted(set(valid_int_ids))},len={len(rounds_list)}"
+        )
+
+    all_passed = (len(integrity_errors) == 0 and checked_failed == 0 and checked_passed == target_total)
     return {
         "status": "OK" if all_passed else "FAILED",
         "present": True,
         "all_passed": all_passed,
+        "expected_rounds": target_total,
         "total_rounds": len(rounds_list),
         "passed_rounds": checked_passed,
         "failed_rounds": checked_failed,
+        "integrity_errors": integrity_errors,
         "sum_k6_201": sum_201,
         "sum_k6_409_no_card": sum_409_nc,
         "sum_k6_503": sum_503,
@@ -338,9 +448,72 @@ def summarize_hotspot_rounds(hs_path: Path) -> dict[str, Any]:
     }
 
 
-def summarize_round(round_dir: Path, strategy: str, scenario: str, round_name: str) -> dict[str, Any]:
-    invalid_reasons: list[str] = []
+def make_missing_round(scenario: str, strategy: str, round_name: str) -> dict[str, Any]:
+    return {
+        "scenario": scenario,
+        "strategy": strategy,
+        "round": round_name,
+        "round_valid": False,
+        "invalid_reasons": ["missing_k6_summary"],
+        "run_tag": None,
+        "sample_idem_keys": None,
+        "window_seconds": None,
+        "rate_target": None,
+        "seed": None,
+        "db_evidence_status": "MISSING",
+        "prom_evidence_status": "MISSING",
+        "k6_hold_201": None,
+        "db_created_distinct_ids": None,
+        "db_matches_k6": False,
+        "created_rps": None,
+        "hold_200_replay": 0,
+        "hold_409_no_card": 0,
+        "hold_409_other": 0,
+        "hold_503": 0,
+        "hold_other": 0,
+        "hold_timeout": 0,
+        "dropped_iterations": 0,
+        "hold_201_latency_ms": {"count": 0, "avg": None, "med": None, "p95": None, "p99": None, "p99_valid": False},
+        "cancel_latency_ms": {"count": 0, "avg": None, "med": None, "p95": None, "p99": None, "p99_valid": False},
+        "cancel_200": 0,
+        "cancel_other": 0,
+        "server_hold_total_post_validation": None,
+        "hold_retried_requests": None,
+        "hold_reselected_requests": None,
+        "hold_retry_total": None,
+        "hold_retries_by_reason": None,
+        "hold_retry_rate": None,
+        "hold_reselect_rate": None,
+        "stage_avg_ms": {},
+        "card_assigned": {},
+        "mixed_by_len": {},
+        "long_booking_offered": 0,
+        "long_booking_accepted": 0,
+        "long_booking_accept_rate": None,
+        "innodb_row_lock_delta": {},
+        "lock_waits": {"status": "MISSING", "sample_ticks": 0, "ok_ticks": 0, "failed_ticks": 0, "by_target": {}, "max_wait_age_secs_at_sample_time": None},
+        "hotspot_rounds_check": {"status": "MISSING", "present": False, "all_passed": False} if scenario == "hotspot" else None,
+        "reconciler_java_status": "MISSING",
+        "reconciler_java_clean": False,
+        "reconciler_java": {"status": "MISSING", "clean": False},
+        "reconciler_sql_status": "MISSING",
+        "reconciler_sql_clean": False,
+        "reconciler_sql": {"status": "MISSING", "clean": False},
+    }
+
+
+def summarize_round(
+    round_dir: Path,
+    strategy: str,
+    scenario: str,
+    round_name: str,
+    expected_hotspot_rounds: int | None = None,
+) -> dict[str, Any]:
     k6_path = round_dir / "k6-summary.json"
+    if not k6_path.exists():
+        return make_missing_round(scenario, strategy, round_name)
+
+    invalid_reasons: list[str] = []
     k6_data = json.loads(k6_path.read_text(encoding="utf-8-sig"))
     metrics = k6_data.get("metrics", {})
     meta = k6_data.get("slotlab_meta", {})
@@ -348,7 +521,7 @@ def summarize_round(round_dir: Path, strategy: str, scenario: str, round_name: s
     is_hotspot = (scenario == "hotspot")
     window_seconds = 1.0 if is_hotspot else parse_duration_seconds(meta.get("duration", "1s"))
 
-    # 1. DB summary evidence (required for all scenarios)
+    # 1. DB summary evidence
     db_summary_path = round_dir / "db-summary.json"
     if not db_summary_path.exists():
         db_summary: dict[str, Any] = {}
@@ -407,7 +580,6 @@ def summarize_round(round_dir: Path, strategy: str, scenario: str, round_name: s
     hold_201_trend = k6_trend(metrics, "hold_201_duration")
     cancel_trend = k6_trend(metrics, "cancel_duration")
 
-    # Server-side Prometheus window deltas (None when Prometheus evidence is missing)
     if prom_deltas is not None:
         hold_server_total = int(round(sum_metric(
             prom_deltas,
@@ -474,7 +646,6 @@ def summarize_round(round_dir: Path, strategy: str, scenario: str, round_name: s
         stages = {}
         card_assigned = {}
 
-    # Mixed-length per-duration acceptance rates
     mixed_by_len: dict[str, dict[str, Any]] = {}
     long_offered = 0
     long_accepted = 0
@@ -492,7 +663,7 @@ def summarize_round(round_dir: Path, strategy: str, scenario: str, round_name: s
                 long_accepted += acc
     long_accept_rate = (long_accepted / long_offered) if long_offered > 0 else None
 
-    # 3. Reconcilers (both Java A-D and SQL A-C+D required)
+    # 3. Reconcilers
     java_rec_path = round_dir / "reconciler-java.json"
     if not java_rec_path.exists():
         java_rec: dict[str, Any] = {"status": "MISSING", "clean": False}
@@ -509,13 +680,13 @@ def summarize_round(round_dir: Path, strategy: str, scenario: str, round_name: s
     if sql_rec_status != "OK":
         invalid_reasons.append(f"reconciler_sql_{sql_rec_status.lower()}")
 
-    # 4. Lock-wait sampler (required for non-hotspot scenarios)
+    # 4. Lock-wait sampler
     lock_waits = summarize_lock_waits(round_dir / "lock-waits.jsonl")
     if not is_hotspot and lock_waits["status"] != "OK":
         invalid_reasons.append(f"lock_waits_{lock_waits['status'].lower()}")
 
-    # 5. Hotspot per-round verification (required for hotspot scenario)
-    hotspot_check = summarize_hotspot_rounds(round_dir / "hotspot-rounds.json") if is_hotspot else None
+    # 5. Hotspot per-round verification
+    hotspot_check = summarize_hotspot_rounds(round_dir / "hotspot-rounds.json", expected_hotspot_rounds) if is_hotspot else None
     if is_hotspot and hotspot_check and hotspot_check["status"] != "OK":
         invalid_reasons.append(f"hotspot_rounds_{hotspot_check['status'].lower()}")
 
@@ -574,14 +745,30 @@ def summarize_round(round_dir: Path, strategy: str, scenario: str, round_name: s
     }
 
 
-def check_input_key_parity(rounds: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Verify A/B/C in the same (scenario, round) used identical run_tag, seed, and sample_idem_keys."""
+def evaluate_comparison_groups(
+    rounds: list[dict[str, Any]], expected_strategies: list[str]
+) -> dict[str, dict[str, Any]]:
+    """Evaluate every (scenario, round) comparison group for completeness & request-input parity.
+
+    If a comparison group is missing any expected strategy OR has mismatched request keys
+    across strategies, mark the group INVALID and propagate invalidation to every round in
+    that group so broken comparisons are excluded from strategy-level summaries.
+    """
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in rounds:
         groups[f"{r['scenario']}/{r['round']}"].append(r)
 
     report: dict[str, dict[str, Any]] = {}
     for key, items in sorted(groups.items()):
+        present_k6_strategies = sorted(
+            item["strategy"] for item in items if "missing_k6_summary" not in item["invalid_reasons"]
+        )
+        missing_strategies = [s for s in expected_strategies if s not in present_k6_strategies]
+        group_reasons: list[str] = []
+
+        if missing_strategies:
+            group_reasons.append("missing_strategies:" + ",".join(missing_strategies))
+
         sigs = {
             (
                 item.get("run_tag"),
@@ -589,10 +776,33 @@ def check_input_key_parity(rounds: list[dict[str, Any]]) -> dict[str, dict[str, 
                 tuple(item.get("sample_idem_keys") or ()),
             )
             for item in items
+            if "missing_k6_summary" not in item["invalid_reasons"]
         }
+        has_valid_sig = (
+            len(missing_strategies) == 0
+            and len(sigs) == 1
+            and next(iter(sigs))[0] is not None
+            and len(next(iter(sigs))[2]) > 0
+        )
+        if not missing_strategies and not has_valid_sig:
+            group_reasons.append("request_input_key_mismatch")
+
+        group_valid = (len(group_reasons) == 0)
+        if not group_valid:
+            for item in items:
+                for gr in group_reasons:
+                    tag = f"group_invalid:{gr}"
+                    if tag not in item["invalid_reasons"]:
+                        item["invalid_reasons"].append(tag)
+                item["round_valid"] = False
+
         report[key] = {
-            "strategies": sorted(item["strategy"] for item in items),
-            "identical_request_inputs": (len(sigs) == 1 and next(iter(sigs))[0] is not None),
+            "expected_strategies": expected_strategies,
+            "present_strategies": present_k6_strategies,
+            "missing_strategies": missing_strategies,
+            "identical_request_inputs": has_valid_sig,
+            "group_valid": group_valid,
+            "group_invalid_reasons": group_reasons,
             "run_tags": sorted({str(item.get("run_tag")) for item in items}),
             "seeds": sorted({str(item.get("seed")) for item in items}),
         }
@@ -627,6 +837,7 @@ def render_markdown(
     run_dir: Path,
     rounds: list[dict[str, Any]],
     manifest: dict[str, Any],
+    manifest_check: dict[str, Any],
     input_parity: dict[str, dict[str, Any]],
 ) -> str:
     lines: list[str] = []
@@ -638,16 +849,22 @@ def render_markdown(
         for k, v in manifest.items():
             lines.append(f"- **{k}**: `{v}`")
         lines.append("")
+    else:
+        lines.append(f"## Environment Manifest: `{manifest_check['status']}`")
+        lines.append("")
 
     if input_parity:
-        lines.append("## A/B/C Request Input Parity Check")
+        lines.append("## A/B/C Comparison Group Completeness & Input Parity Check")
         lines.append("")
-        lines.append("| Scenario / Round | Strategies | Identical Keys (`runTag` + `seed` + `sampleIdemKeys`) | `runTag` | `seed` |")
-        lines.append("| :--- | :--- | :--- | :--- | :--- |")
+        lines.append("| Scenario / Round | Present / Expected Strategies | Input Parity | Group Status | `runTag` | `seed` |")
+        lines.append("| :--- | :--- | :--- | :--- | :--- | :--- |")
         for k, v in input_parity.items():
+            present = ", ".join(v["present_strategies"]) or "none"
+            expected = ", ".join(v["expected_strategies"]) or "none"
+            parity_str = "MATCH" if v["identical_request_inputs"] else "MISMATCH"
+            status_str = "VALID" if v["group_valid"] else f"INVALID ({'; '.join(v['group_invalid_reasons'])})"
             lines.append(
-                f"| `{k}` | {', '.join(v['strategies'])} | "
-                f"{'MATCH' if v['identical_request_inputs'] else 'MISMATCH'} | "
+                f"| `{k}` | {present} / {expected} | {parity_str} | {status_str} | "
                 f"{', '.join(v['run_tags'])} | {', '.join(v['seeds'])} |"
             )
         lines.append("")
@@ -664,7 +881,7 @@ def render_markdown(
             "（按库内起始 ID 水位核对，不含 200 重放与 409 拒绝）；"
             "`创建请求重试率 = 两实例同窗口 hold.retried_requests 增量 ÷ booking.operation{operation=\"hold\"} 增量`；"
             "`选卡重选率 = 两实例同窗口 hold.reselected_requests 增量 ÷ booking.operation{operation=\"hold\"} 增量`"
-            "（分母自请求参数与时段窗口校验通过后记录）。证据缺失或采样失败的轮次标为 `INVALID` 并排除出策略中位数统计。"
+            "（分母自请求参数与时段窗口校验通过后记录）。缺轮、输入键不一致、证据缺失或采样失败的轮次/对照组标为 `INVALID` 并排除出策略中位数统计。"
         )
         lines.append("")
 
@@ -675,7 +892,7 @@ def render_markdown(
         if scenario == "hotspot":
             lines.append("### Hotspot Correctness Summary (All Sub-Rounds Checked)")
             lines.append("")
-            lines.append("| Strategy | Round Status | Sub-Rounds Passed/Total | Total 201 | Total 409_NO_CARD | Total 503 | Unexpected / Timeout | Reconcile (Java/SQL) |")
+            lines.append("| Strategy | Round Status | Sub-Rounds Passed/Expected | Total 201 | Total 409_NO_CARD | Total 503 | Unexpected / Timeout | Reconcile (Java/SQL) |")
             lines.append("| :--- | :--- | ---: | ---: | ---: | ---: | :--- | :--- |")
             for strat in ("V1_POOL", "V2_CARD", "V2_CARD_HASHED"):
                 items = by_strat.get(strat)
@@ -683,18 +900,18 @@ def render_markdown(
                     continue
                 r = items[0]
                 hs = r.get("hotspot_rounds_check") or {}
-                if hs.get("status") == "OK":
+                if r["round_valid"] and hs.get("status") == "OK":
                     lines.append(
-                        f"| `{strat}` | {'VALID' if r['round_valid'] else 'INVALID'} | "
-                        f"{hs['passed_rounds']}/{hs['total_rounds']} | {hs['sum_k6_201']} | "
+                        f"| `{strat}` | VALID | "
+                        f"{hs['passed_rounds']}/{hs['expected_rounds']} | {hs['sum_k6_201']} | "
                         f"{hs['sum_k6_409_no_card']} | {hs['sum_k6_503']} | "
                         f"{hs['sum_k6_unexpected']} / {hs['sum_k6_timeout']} | "
                         f"{r['reconciler_java_status']} / {r['reconciler_sql_status']} |"
                     )
                 else:
                     lines.append(
-                        f"| `{strat}` | INVALID ({', '.join(r['invalid_reasons'])}) | "
-                        f"{hs.get('status', 'MISSING')} | - | - | - | - | "
+                        f"| `{strat}` | INVALID ({'; '.join(r['invalid_reasons'])}) | "
+                        f"{hs.get('passed_rounds', 0)}/{hs.get('expected_rounds', '?')} ({hs.get('status', 'MISSING')}) | - | - | - | - | "
                         f"{r['reconciler_java_status']} / {r['reconciler_sql_status']} |"
                     )
             lines.append("")
@@ -757,7 +974,8 @@ def render_markdown(
         for r in sorted(s_rounds, key=lambda x: (x["strategy"], x["round"])):
             status_str = "VALID" if r["round_valid"] else f"INVALID ({'; '.join(r['invalid_reasons'])})"
             if r["db_evidence_status"] != "OK":
-                db_str = f"MISSING ({r['k6_hold_201']}/-)"
+                k6_val = "-" if r["k6_hold_201"] is None else str(r["k6_hold_201"])
+                db_str = f"MISSING ({k6_val}/-)"
             else:
                 db_str = f"{'OK' if r['db_matches_k6'] else 'MISMATCH'} ({r['k6_hold_201']}/{r['db_created_distinct_ids']})"
 
@@ -801,28 +1019,55 @@ def discover_and_summarize(run_dir: Path) -> tuple[dict[str, Any], str]:
     raw_root = run_dir / "raw"
     manifest_path = run_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig")) if manifest_path.exists() else {}
+    expected_triples, manifest_check = build_expected_matrix(manifest)
+    expected_hotspot_rounds = manifest_check.get("expected_hotspot_rounds")
+    expected_strategies = manifest_check.get("expected_strategies") or []
 
-    rounds: list[dict[str, Any]] = []
+    # Collect union of manifest-expected triples AND any discovered k6-summary.json on disk
+    discovered_triples: list[tuple[str, str, str]] = []
     if raw_root.exists():
         for k6_file in sorted(raw_root.glob("*/*/*/k6-summary.json")):
             round_dir = k6_file.parent
-            round_name = round_dir.name
-            strategy = round_dir.parent.name
-            scenario = round_dir.parent.parent.name
-            rounds.append(summarize_round(round_dir, strategy, scenario, round_name))
+            discovered_triples.append((round_dir.parent.parent.name, round_dir.parent.name, round_dir.name))
 
-    input_parity = check_input_key_parity(rounds)
+    all_triples: list[tuple[str, str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for triple in expected_triples + discovered_triples:
+        if triple not in seen:
+            seen.add(triple)
+            all_triples.append(triple)
+
+    rounds: list[dict[str, Any]] = []
+    for scenario, strategy, round_name in all_triples:
+        round_dir = raw_root / scenario / strategy / round_name
+        rounds.append(summarize_round(round_dir, strategy, scenario, round_name, expected_hotspot_rounds))
+
+    if not expected_strategies:
+        expected_strategies = sorted({r["strategy"] for r in rounds})
+    comparison_groups = evaluate_comparison_groups(rounds, expected_strategies)
+
+    all_groups_valid = len(comparison_groups) > 0 and all(g["group_valid"] for g in comparison_groups.values())
+    all_rounds_valid = (
+        manifest_check["status"] == "OK"
+        and len(rounds) > 0
+        and all(r["round_valid"] for r in rounds)
+        and all_groups_valid
+    )
+    all_reconcilers_clean = (
+        len(rounds) > 0 and all(r["reconciler_java_clean"] and r["reconciler_sql_clean"] for r in rounds)
+    )
+
     summary_obj = {
         "run_dir": str(run_dir),
         "manifest": manifest,
-        "input_key_parity": input_parity,
+        "manifest_check": manifest_check,
+        "input_key_parity": comparison_groups,
         "rounds": rounds,
-        "all_rounds_valid": (len(rounds) > 0 and all(r["round_valid"] for r in rounds)),
-        "all_reconcilers_clean": (
-            len(rounds) > 0 and all(r["reconciler_java_clean"] and r["reconciler_sql_clean"] for r in rounds)
-        ),
+        "all_groups_valid": all_groups_valid,
+        "all_rounds_valid": all_rounds_valid,
+        "all_reconcilers_clean": all_reconcilers_clean,
     }
-    markdown = render_markdown(run_dir, rounds, manifest, input_parity)
+    markdown = render_markdown(run_dir, rounds, manifest, manifest_check, comparison_groups)
     return summary_obj, markdown
 
 

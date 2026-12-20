@@ -11,7 +11,31 @@ MOD = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MOD)
 
 
-def _write_valid_round(round_dir: Path, strategy: str = "V2_CARD", run_tag: str = "meas-same-pool-multi-card-r1") -> None:
+def _write_manifest(
+    run_dir: Path,
+    scenarios: str = "multi-card",
+    strategies: str = "V1_POOL,V2_CARD,V2_CARD_HASHED",
+    rounds: int = 1,
+    hotspot_rounds: int = 3,
+) -> None:
+    run_dir.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "git_commit": "test123",
+        "mode": "smoke",
+        "scenarios": scenarios,
+        "strategies": strategies,
+        "rounds": rounds,
+        "hotspot_rounds": hotspot_rounds,
+    }
+    (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def _write_valid_round(
+    round_dir: Path,
+    strategy: str = "V2_CARD",
+    run_tag: str = "meas-same-pool-multi-card-r1",
+    seed: int = 42,
+) -> None:
     round_dir.mkdir(parents=True, exist_ok=True)
     strat_tag = strategy.lower()
     (round_dir / "prom-app1-before.txt").write_text(
@@ -68,9 +92,9 @@ slotlab_booking_card_assigned_total{{card="22",pool="2",strategy="{strat_tag}"}}
             "scenario": "same-pool-multi-card",
             "duration": "10s",
             "rate": 20,
-            "seed": 42,
+            "seed": seed,
             "runTag": run_tag,
-            "sampleIdemKeys": [f"{run_tag}-measure-42-0", f"{run_tag}-measure-42-1"],
+            "sampleIdemKeys": [f"{run_tag}-measure-{seed}-0", f"{run_tag}-measure-{seed}-1"],
         },
         "metrics": {
             "hold_status_201": {"values": {"count": 198}},
@@ -101,16 +125,47 @@ slotlab_booking_card_assigned_total{{card="22",pool="2",strategy="{strat_tag}"}}
     )
 
 
+def _write_hotspot_round(hs_dir: Path, rounds_list: list[dict], declared_total: int) -> None:
+    hs_dir.mkdir(parents=True, exist_ok=True)
+    (hs_dir / "k6-summary.json").write_text(
+        json.dumps(
+            {
+                "slotlab_meta": {
+                    "scenario": "hotspot",
+                    "runTag": "hs",
+                    "roundId": str(declared_total),
+                    "sampleIdemKeys": ["hs-r1-m1001", "hs-r1-m1002"],
+                },
+                "metrics": {
+                    "hold_status_201": {"values": {"count": 1}},
+                    "hold_status_409_no_card": {"values": {"count": 99}},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (hs_dir / "db-summary.json").write_text(json.dumps({"distinct_created_reservations": 1}), encoding="utf-8")
+    (hs_dir / "reconciler-java.json").write_text(json.dumps({"clean": True}), encoding="utf-8")
+    (hs_dir / "reconcile-sql.txt").write_text("QUERY_A_ROWS=0\nQUERY_B_ROWS=0\nQUERY_C_ROWS=0\n", encoding="utf-8")
+    (hs_dir / "hotspot-rounds.json").write_text(
+        json.dumps({"total_rounds": declared_total, "rounds": rounds_list}),
+        encoding="utf-8",
+    )
+
+
 class SummarizeBenchTest(unittest.TestCase):
-    def test_valid_round_metrics_and_rates_across_two_instances(self) -> None:
+    def test_valid_full_abc_run_metrics_and_rates(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = Path(tmp)
-            _write_valid_round(run_dir / "raw" / "same-pool-multi-card" / "V2_CARD" / "round-1")
+            _write_manifest(run_dir, scenarios="multi-card", strategies="V1_POOL,V2_CARD,V2_CARD_HASHED", rounds=1)
+            for strat in ("V1_POOL", "V2_CARD", "V2_CARD_HASHED"):
+                _write_valid_round(run_dir / "raw" / "same-pool-multi-card" / strat / "round-1", strategy=strat)
 
             summary, md = MOD.discover_and_summarize(run_dir)
             self.assertTrue(summary["all_rounds_valid"])
+            self.assertTrue(summary["all_groups_valid"])
             self.assertTrue(summary["all_reconcilers_clean"])
-            r = summary["rounds"][0]
+            r = [x for x in summary["rounds"] if x["strategy"] == "V2_CARD"][0]
             self.assertTrue(r["round_valid"])
             self.assertEqual(r["server_hold_total_post_validation"], 200)
             self.assertEqual(r["hold_retried_requests"], 19)
@@ -124,15 +179,104 @@ class SummarizeBenchTest(unittest.TestCase):
             self.assertEqual(r["lock_waits"]["by_target"], {"card_day.PRIMARY": 1})
             self.assertIn("固定发压窗口内发起、含收尾", md)
 
+    def test_missing_entire_strategy_round_invalidates_comparison_group(self) -> None:
+        """Negative case 1: Deleting C's entire k6-summary.json must fail completeness and invalidate the group."""
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            _write_manifest(run_dir, scenarios="multi-card", strategies="V1_POOL,V2_CARD,V2_CARD_HASHED", rounds=1)
+            _write_valid_round(run_dir / "raw" / "same-pool-multi-card" / "V1_POOL" / "round-1", strategy="V1_POOL")
+            _write_valid_round(run_dir / "raw" / "same-pool-multi-card" / "V2_CARD" / "round-1", strategy="V2_CARD")
+            # V2_CARD_HASHED round-1 completely absent
+
+            summary, md = MOD.discover_and_summarize(run_dir)
+            self.assertFalse(summary["all_rounds_valid"])
+            self.assertFalse(summary["all_groups_valid"])
+            grp = summary["input_key_parity"]["same-pool-multi-card/round-1"]
+            self.assertFalse(grp["group_valid"])
+            self.assertFalse(grp["identical_request_inputs"])
+            self.assertEqual(grp["missing_strategies"], ["V2_CARD_HASHED"])
+            # All 3 strategy rows in that comparison group must be marked invalid & excluded from strategy summary
+            self.assertEqual(len(summary["rounds"]), 3)
+            self.assertTrue(all(not r["round_valid"] for r in summary["rounds"]))
+            self.assertIn("0/1", md)
+            self.assertIn("missing_strategies:V2_CARD_HASHED", md)
+
+    def test_mismatched_request_keys_invalidates_comparison_group(self) -> None:
+        """Negative case 2: Keeping A/B/C but mutating C's request key must invalidate the comparison group."""
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            _write_manifest(run_dir, scenarios="multi-card", strategies="V1_POOL,V2_CARD,V2_CARD_HASHED", rounds=1)
+            _write_valid_round(run_dir / "raw" / "same-pool-multi-card" / "V1_POOL" / "round-1", strategy="V1_POOL", run_tag="meas-r1")
+            _write_valid_round(run_dir / "raw" / "same-pool-multi-card" / "V2_CARD" / "round-1", strategy="V2_CARD", run_tag="meas-r1")
+            _write_valid_round(
+                run_dir / "raw" / "same-pool-multi-card" / "V2_CARD_HASHED" / "round-1",
+                strategy="V2_CARD_HASHED",
+                run_tag="meas-r1-tampered",
+            )
+
+            summary, md = MOD.discover_and_summarize(run_dir)
+            self.assertFalse(summary["all_rounds_valid"])
+            self.assertFalse(summary["all_groups_valid"])
+            grp = summary["input_key_parity"]["same-pool-multi-card/round-1"]
+            self.assertFalse(grp["identical_request_inputs"])
+            self.assertFalse(grp["group_valid"])
+            self.assertIn("request_input_key_mismatch", grp["group_invalid_reasons"])
+            self.assertTrue(all(not r["round_valid"] for r in summary["rounds"]))
+            self.assertIn("MISMATCH", md)
+            self.assertIn("0/1", md)
+
+    def test_hotspot_incomplete_or_duplicate_subrounds_fail_validation(self) -> None:
+        """Negative case 3: Manifest/hotspot declares 3 sub-rounds but only 1 (or duplicate) sub-round present -> FAIL."""
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            _write_manifest(run_dir, scenarios="hotspot", strategies="V1_POOL", rounds=1, hotspot_rounds=3)
+            one_passing = [
+                {
+                    "sub_round": 1,
+                    "db_reservations": 1,
+                    "db_slot_claims": 2,
+                    "k6_201": 1,
+                    "k6_409_no_card": 99,
+                    "k6_503": 0,
+                    "k6_other": 0,
+                    "k6_timeout": 0,
+                }
+            ]
+            _write_hotspot_round(run_dir / "raw" / "hotspot" / "V1_POOL" / "round-1", one_passing, declared_total=3)
+
+            summary, _ = MOD.discover_and_summarize(run_dir)
+            self.assertFalse(summary["all_rounds_valid"])
+            hs = summary["rounds"][0]["hotspot_rounds_check"]
+            self.assertEqual(hs["status"], "FAILED")
+            self.assertFalse(hs["all_passed"])
+            self.assertTrue(any("sub_round_set_mismatch" in e for e in hs["integrity_errors"]))
+
+            # Also check duplicate sub-round IDs [1, 1, 2] instead of [1, 2, 3]
+            dup_rounds = [dict(one_passing[0], sub_round=1), dict(one_passing[0], sub_round=1), dict(one_passing[0], sub_round=2)]
+            _write_hotspot_round(run_dir / "raw" / "hotspot" / "V1_POOL" / "round-1", dup_rounds, declared_total=3)
+            summary_dup, _ = MOD.discover_and_summarize(run_dir)
+            self.assertFalse(summary_dup["all_rounds_valid"])
+            hs_dup = summary_dup["rounds"][0]["hotspot_rounds_check"]
+            self.assertEqual(hs_dup["status"], "FAILED")
+            self.assertIn("duplicate_sub_round_ids", hs_dup["integrity_errors"])
+
     def test_k6_only_missing_evidence_marks_round_invalid_and_never_fakes_ok_or_zero(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = Path(tmp)
+            _write_manifest(run_dir, scenarios="multi-card", strategies="V1_POOL", rounds=1)
             round_dir = run_dir / "raw" / "same-pool-multi-card" / "V1_POOL" / "round-1"
             round_dir.mkdir(parents=True)
             (round_dir / "k6-summary.json").write_text(
                 json.dumps(
                     {
-                        "slotlab_meta": {"scenario": "same-pool-multi-card", "duration": "10s", "rate": 20, "seed": 42},
+                        "slotlab_meta": {
+                            "scenario": "same-pool-multi-card",
+                            "duration": "10s",
+                            "rate": 20,
+                            "seed": 42,
+                            "runTag": "meas-r1",
+                            "sampleIdemKeys": ["k0"],
+                        },
                         "metrics": {"hold_status_201": {"values": {"count": 100}}},
                     }
                 ),
@@ -174,8 +318,8 @@ class SummarizeBenchTest(unittest.TestCase):
             self.assertEqual(res_fail["status"], "FAILED")
             self.assertEqual(res_fail["failed_ticks"], 1)
 
-            # A round with failed lock-wait sampling must be marked INVALID and excluded from strategy median
             run_dir = Path(tmp) / "run"
+            _write_manifest(run_dir, scenarios="multi-card", strategies="V2_CARD", rounds=1)
             r1 = run_dir / "raw" / "same-pool-multi-card" / "V2_CARD" / "round-1"
             _write_valid_round(r1)
             (r1 / "lock-waits.jsonl").write_text(p_fail.read_text(encoding="utf-8"), encoding="utf-8")
@@ -186,31 +330,14 @@ class SummarizeBenchTest(unittest.TestCase):
     def test_hotspot_detects_intermediate_subround_failure(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = Path(tmp)
-            hs_dir = run_dir / "raw" / "hotspot" / "V2_CARD" / "round-1"
-            hs_dir.mkdir(parents=True)
-            (hs_dir / "k6-summary.json").write_text(
-                json.dumps(
-                    {
-                        "slotlab_meta": {"scenario": "hotspot", "runTag": "hs", "roundId": "2"},
-                        "metrics": {"hold_status_201": {"values": {"count": 1}}, "hold_status_409_no_card": {"values": {"count": 99}}},
-                    }
-                ),
-                encoding="utf-8",
-            )
-            (hs_dir / "db-summary.json").write_text(json.dumps({"distinct_created_reservations": 1}), encoding="utf-8")
-            (hs_dir / "reconciler-java.json").write_text(json.dumps({"clean": True}), encoding="utf-8")
-            (hs_dir / "reconcile-sql.txt").write_text("QUERY_A_ROWS=0\nQUERY_B_ROWS=0\nQUERY_C_ROWS=0\n", encoding="utf-8")
-            # Sub-round 1 had an unexpected 500 even though sub-round 2 (last) passed
-            (hs_dir / "hotspot-rounds.json").write_text(
-                json.dumps(
-                    {
-                        "rounds": [
-                            {"sub_round": 1, "db_reservations": 1, "db_slot_claims": 2, "k6_201": 1, "k6_409_no_card": 98, "k6_503": 0, "k6_other": 1, "k6_timeout": 0},
-                            {"sub_round": 2, "db_reservations": 1, "db_slot_claims": 2, "k6_201": 1, "k6_409_no_card": 99, "k6_503": 0, "k6_other": 0, "k6_timeout": 0},
-                        ]
-                    }
-                ),
-                encoding="utf-8",
+            _write_manifest(run_dir, scenarios="hotspot", strategies="V2_CARD", rounds=1, hotspot_rounds=2)
+            _write_hotspot_round(
+                run_dir / "raw" / "hotspot" / "V2_CARD" / "round-1",
+                [
+                    {"sub_round": 1, "db_reservations": 1, "db_slot_claims": 2, "k6_201": 1, "k6_409_no_card": 98, "k6_503": 0, "k6_other": 1, "k6_timeout": 0},
+                    {"sub_round": 2, "db_reservations": 1, "db_slot_claims": 2, "k6_201": 1, "k6_409_no_card": 99, "k6_503": 0, "k6_other": 0, "k6_timeout": 0},
+                ],
+                declared_total=2,
             )
             summary, _ = MOD.discover_and_summarize(run_dir)
             self.assertFalse(summary["all_rounds_valid"])
