@@ -15,5 +15,6 @@ tmp/
 __pycache__/
 *.pyc
 
-# Keep reports/ structure versionable, ignore temporary raw dumps if marked scratch
+# Keep reports/ summaries & manifests versionable; ignore heavy raw dumps and scratch
 reports/**/scratch/
+reports/**/raw/

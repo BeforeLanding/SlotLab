@@ -1,0 +1,19 @@
+{
+    "git_commit":  "17e85f8",
+    "mode":  "smoke",
+    "bench_day":  "2026-12-21",
+    "topology":  "Two separate Docker containers (app1, app2) sharing MySQL 8.4 over slotlab-bench-net",
+    "mysql_image":  "mysql:8.4 (cpus=2.0, mem=2g, READ-COMMITTED, buffer_pool=512M, lock_wait_timeout=5s)",
+    "app_quota":  "2x slotlab-bench:local (each cpus=1.0, mem=1g, HikariMaxPool=16)",
+    "expiry_scheduler_enabled":  false,
+    "scenarios":  "multi-card",
+    "strategies":  "V1_POOL,V2_CARD,V2_CARD_HASHED",
+    "rounds":  1,
+    "warmup_seconds":  10,
+    "measure_seconds":  20,
+    "rate_rps":  30,
+    "hotspot_rounds":  2,
+    "seed":  20260301,
+    "k6_image":  "grafana/k6:0.54.0",
+    "started_at_utc":  "2026-12-20T06:43:43Z"
+}
