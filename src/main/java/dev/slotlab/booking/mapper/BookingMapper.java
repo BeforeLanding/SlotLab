@@ -19,6 +19,21 @@ public interface BookingMapper {
 
     Long lockPoolDayForUpdate(@Param("poolId") long poolId, @Param("serviceDay") LocalDate serviceDay);
 
+    boolean existsPoolDay(@Param("poolId") long poolId, @Param("serviceDay") LocalDate serviceDay);
+
+    Long lockCardDayForUpdate(
+            @Param("cardId") long cardId,
+            @Param("serviceDay") LocalDate serviceDay,
+            @Param("poolId") long poolId
+    );
+
+    List<Integer> listCardSlotsInRange(
+            @Param("cardId") long cardId,
+            @Param("serviceDay") LocalDate serviceDay,
+            @Param("startSlot") int startSlot,
+            @Param("endExclusive") int endExclusive
+    );
+
     List<Integer> listMemberClaimedSlots(@Param("userId") long userId, @Param("serviceDay") LocalDate serviceDay);
 
     List<CardSlotRow> listPoolCardSlots(@Param("poolId") long poolId, @Param("serviceDay") LocalDate serviceDay);

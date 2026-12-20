@@ -32,6 +32,8 @@ management:
 slotlab:
   auth:
     demo-fixture-enabled: false
+  booking:
+    lock-strategy: V1_POOL
   expiry:
     scheduler-enabled: true
     poll-interval-ms: 5000

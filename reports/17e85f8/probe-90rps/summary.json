@@ -1,0 +1,464 @@
+{
+  "run_dir": "D:\\Agent\\SlotLab\\reports\\17e85f8\\probe-90rps",
+  "manifest": {
+    "git_commit": "17e85f8",
+    "mode": "smoke",
+    "bench_day": "2026-12-21",
+    "topology": "Two separate Docker containers (app1, app2) sharing MySQL 8.4 over slotlab-bench-net",
+    "mysql_image": "mysql:8.4 (cpus=2.0, mem=2g, READ-COMMITTED, buffer_pool=512M, lock_wait_timeout=5s)",
+    "app_quota": "2x slotlab-bench:local (each cpus=1.0, mem=1g, HikariMaxPool=16)",
+    "expiry_scheduler_enabled": false,
+    "scenarios": "multi-card",
+    "strategies": "V1_POOL,V2_CARD,V2_CARD_HASHED",
+    "rounds": 1,
+    "warmup_seconds": 10,
+    "measure_seconds": 20,
+    "rate_rps": 90,
+    "hotspot_rounds": 2,
+    "seed": 20260301,
+    "k6_image": "grafana/k6:0.54.0",
+    "started_at_utc": "2026-12-20T06:50:44Z"
+  },
+  "manifest_check": {
+    "status": "OK",
+    "expected_count": 3,
+    "expected_scenarios": [
+      "same-pool-multi-card"
+    ],
+    "expected_strategies": [
+      "V1_POOL",
+      "V2_CARD",
+      "V2_CARD_HASHED"
+    ],
+    "expected_rounds": 1,
+    "expected_hotspot_rounds": 2
+  },
+  "input_key_parity": {
+    "same-pool-multi-card/round-1": {
+      "expected_strategies": [
+        "V1_POOL",
+        "V2_CARD",
+        "V2_CARD_HASHED"
+      ],
+      "present_strategies": [
+        "V1_POOL",
+        "V2_CARD",
+        "V2_CARD_HASHED"
+      ],
+      "missing_strategies": [],
+      "identical_request_inputs": true,
+      "group_valid": true,
+      "group_invalid_reasons": [],
+      "run_tags": [
+        "meas-same-pool-multi-card-r1"
+      ],
+      "seeds": [
+        "20260302"
+      ]
+    }
+  },
+  "rounds": [
+    {
+      "scenario": "same-pool-multi-card",
+      "strategy": "V1_POOL",
+      "round": "round-1",
+      "round_valid": true,
+      "invalid_reasons": [],
+      "run_tag": "meas-same-pool-multi-card-r1",
+      "sample_idem_keys": [
+        "meas-same-pool-multi-card-r1-measure-20260302-0",
+        "meas-same-pool-multi-card-r1-measure-20260302-1",
+        "meas-same-pool-multi-card-r1-measure-20260302-2"
+      ],
+      "window_seconds": 20.0,
+      "rate_target": 90,
+      "seed": 20260302,
+      "db_evidence_status": "OK",
+      "prom_evidence_status": "OK",
+      "k6_hold_201": 1679,
+      "db_created_distinct_ids": 1679,
+      "db_matches_k6": true,
+      "created_rps": 83.95,
+      "hold_200_replay": 0,
+      "hold_409_no_card": 122,
+      "hold_409_other": 0,
+      "hold_503": 0,
+      "hold_other": 0,
+      "hold_timeout": 0,
+      "dropped_iterations": 0,
+      "hold_201_latency_ms": {
+        "count": 1679,
+        "avg": 227.60022881536682,
+        "med": 205.945405,
+        "p95": 518.6068875999999,
+        "p99": 669.60895278,
+        "p99_valid": true
+      },
+      "cancel_latency_ms": {
+        "count": 1679,
+        "avg": 206.50086665455646,
+        "med": 185.667834,
+        "p95": 512.3554506999999,
+        "p99": 653.69194736,
+        "p99_valid": true
+      },
+      "cancel_200": 1679,
+      "cancel_other": 0,
+      "server_hold_total_post_validation": 1801,
+      "hold_retried_requests": 0,
+      "hold_reselected_requests": 0,
+      "hold_retry_total": 0,
+      "hold_retries_by_reason": {},
+      "hold_retry_rate": 0.0,
+      "hold_reselect_rate": 0.0,
+      "stage_avg_ms": {
+        "member_lock": {
+          "count": 1801,
+          "avg_ms": 0.29041931926707387
+        },
+        "schedule_lock": {
+          "count": 1801,
+          "avg_ms": 134.12233627484733
+        },
+        "candidate_query": {
+          "count": 1801,
+          "avg_ms": 0.527912771238201
+        },
+        "write_sql": {
+          "count": 1679,
+          "avg_ms": 1.4389208499106612
+        },
+        "tx_total": {
+          "count": 1801,
+          "avg_ms": 182.5277095991116
+        }
+      },
+      "card_assigned": {
+        "21": 727,
+        "22": 516,
+        "23": 282,
+        "24": 154
+      },
+      "mixed_by_len": {},
+      "long_booking_offered": 0,
+      "long_booking_accepted": 0,
+      "long_booking_accept_rate": null,
+      "innodb_row_lock_delta": {
+        "Innodb_row_lock_waits": 3302,
+        "Innodb_row_lock_time": 452675
+      },
+      "lock_waits": {
+        "status": "OK",
+        "sample_ticks": 31,
+        "ok_ticks": 31,
+        "failed_ticks": 0,
+        "ticks_with_waits": 27,
+        "total_wait_observations": 7130,
+        "max_concurrent_waits": 496,
+        "max_wait_age_secs_at_sample_time": 1,
+        "by_target": {
+          "pool_day.PRIMARY": 7130
+        },
+        "errors": []
+      },
+      "hotspot_rounds_check": null,
+      "reconciler_java_status": "OK",
+      "reconciler_java_clean": true,
+      "reconciler_java": {
+        "cutoffUtc": "2026-12-20T06:51:33.810759Z",
+        "clean": true,
+        "totalReservations": 2218,
+        "slotClaimMismatchCount": 0,
+        "quotaViolationCount": 0,
+        "overlapViolationCount": 0,
+        "startAtMismatchCount": 0,
+        "overdueHeldCount": 0,
+        "quarantinedCount": 0,
+        "oldestOverdueExpiresAt": null
+      },
+      "reconciler_sql_status": "OK",
+      "reconciler_sql_clean": true,
+      "reconciler_sql": {
+        "status": "OK",
+        "present": true,
+        "query_a_rows": 0,
+        "query_b_rows": 0,
+        "query_c_rows": 0,
+        "clean": true
+      }
+    },
+    {
+      "scenario": "same-pool-multi-card",
+      "strategy": "V2_CARD",
+      "round": "round-1",
+      "round_valid": true,
+      "invalid_reasons": [],
+      "run_tag": "meas-same-pool-multi-card-r1",
+      "sample_idem_keys": [
+        "meas-same-pool-multi-card-r1-measure-20260302-0",
+        "meas-same-pool-multi-card-r1-measure-20260302-1",
+        "meas-same-pool-multi-card-r1-measure-20260302-2"
+      ],
+      "window_seconds": 20.0,
+      "rate_target": 90,
+      "seed": 20260302,
+      "db_evidence_status": "OK",
+      "prom_evidence_status": "OK",
+      "k6_hold_201": 1745,
+      "db_created_distinct_ids": 1745,
+      "db_matches_k6": true,
+      "created_rps": 87.25,
+      "hold_200_replay": 0,
+      "hold_409_no_card": 47,
+      "hold_409_other": 0,
+      "hold_503": 8,
+      "hold_other": 0,
+      "hold_timeout": 0,
+      "dropped_iterations": 0,
+      "hold_201_latency_ms": {
+        "count": 1745,
+        "avg": 62.88250867793709,
+        "med": 11.02089,
+        "p95": 305.42354699999976,
+        "p99": 492.97412843999996,
+        "p99_valid": true
+      },
+      "cancel_latency_ms": {
+        "count": 1745,
+        "avg": 38.107289355873895,
+        "med": 8.742581,
+        "p95": 185.7836416,
+        "p99": 306.34506072,
+        "p99_valid": true
+      },
+      "cancel_200": 1745,
+      "cancel_other": 0,
+      "server_hold_total_post_validation": 1800,
+      "hold_retried_requests": 197,
+      "hold_reselected_requests": 197,
+      "hold_retry_total": 248,
+      "hold_retries_by_reason": {
+        "slot_taken": 248
+      },
+      "hold_retry_rate": 0.10944444444444444,
+      "hold_reselect_rate": 0.10944444444444444,
+      "stage_avg_ms": {
+        "member_lock": {
+          "count": 2048,
+          "avg_ms": 0.5427237446289062
+        },
+        "schedule_lock": {
+          "count": 2001,
+          "avg_ms": 32.65437961469266
+        },
+        "candidate_query": {
+          "count": 2048,
+          "avg_ms": 0.6625589799804686
+        },
+        "post_lock_check": {
+          "count": 2001,
+          "avg_ms": 0.6411870914542728
+        },
+        "write_sql": {
+          "count": 1745,
+          "avg_ms": 2.3655586567335236
+        },
+        "tx_total": {
+          "count": 2048,
+          "avg_ms": 45.912834621093744
+        }
+      },
+      "card_assigned": {
+        "21": 881,
+        "22": 536,
+        "23": 238,
+        "24": 90
+      },
+      "mixed_by_len": {},
+      "long_booking_offered": 0,
+      "long_booking_accepted": 0,
+      "long_booking_accept_rate": null,
+      "innodb_row_lock_delta": {
+        "Innodb_row_lock_waits": 1657,
+        "Innodb_row_lock_time": 99166
+      },
+      "lock_waits": {
+        "status": "OK",
+        "sample_ticks": 32,
+        "ok_ticks": 32,
+        "failed_ticks": 0,
+        "ticks_with_waits": 10,
+        "total_wait_observations": 985,
+        "max_concurrent_waits": 276,
+        "max_wait_age_secs_at_sample_time": 1,
+        "by_target": {
+          "card_day.PRIMARY": 985
+        },
+        "errors": []
+      },
+      "hotspot_rounds_check": null,
+      "reconciler_java_status": "OK",
+      "reconciler_java_clean": true,
+      "reconciler_java": {
+        "cutoffUtc": "2026-12-20T06:52:29.524835Z",
+        "clean": true,
+        "totalReservations": 2231,
+        "slotClaimMismatchCount": 0,
+        "quotaViolationCount": 0,
+        "overlapViolationCount": 0,
+        "startAtMismatchCount": 0,
+        "overdueHeldCount": 0,
+        "quarantinedCount": 0,
+        "oldestOverdueExpiresAt": null
+      },
+      "reconciler_sql_status": "OK",
+      "reconciler_sql_clean": true,
+      "reconciler_sql": {
+        "status": "OK",
+        "present": true,
+        "query_a_rows": 0,
+        "query_b_rows": 0,
+        "query_c_rows": 0,
+        "clean": true
+      }
+    },
+    {
+      "scenario": "same-pool-multi-card",
+      "strategy": "V2_CARD_HASHED",
+      "round": "round-1",
+      "round_valid": true,
+      "invalid_reasons": [],
+      "run_tag": "meas-same-pool-multi-card-r1",
+      "sample_idem_keys": [
+        "meas-same-pool-multi-card-r1-measure-20260302-0",
+        "meas-same-pool-multi-card-r1-measure-20260302-1",
+        "meas-same-pool-multi-card-r1-measure-20260302-2"
+      ],
+      "window_seconds": 20.0,
+      "rate_target": 90,
+      "seed": 20260302,
+      "db_evidence_status": "OK",
+      "prom_evidence_status": "OK",
+      "k6_hold_201": 1776,
+      "db_created_distinct_ids": 1776,
+      "db_matches_k6": true,
+      "created_rps": 88.8,
+      "hold_200_replay": 0,
+      "hold_409_no_card": 24,
+      "hold_409_other": 0,
+      "hold_503": 0,
+      "hold_other": 0,
+      "hold_timeout": 0,
+      "dropped_iterations": 0,
+      "hold_201_latency_ms": {
+        "count": 1776,
+        "avg": 22.405923413851387,
+        "med": 9.621437,
+        "p95": 84.47568899999999,
+        "p99": 201.041782,
+        "p99_valid": true
+      },
+      "cancel_latency_ms": {
+        "count": 1776,
+        "avg": 18.30142085979729,
+        "med": 8.1510965,
+        "p95": 79.39436275,
+        "p99": 176.21077025,
+        "p99_valid": true
+      },
+      "cancel_200": 1776,
+      "cancel_other": 0,
+      "server_hold_total_post_validation": 1800,
+      "hold_retried_requests": 23,
+      "hold_reselected_requests": 23,
+      "hold_retry_total": 24,
+      "hold_retries_by_reason": {
+        "slot_taken": 24
+      },
+      "hold_retry_rate": 0.012777777777777779,
+      "hold_reselect_rate": 0.012777777777777779,
+      "stage_avg_ms": {
+        "member_lock": {
+          "count": 1824,
+          "avg_ms": 0.32057892817982475
+        },
+        "schedule_lock": {
+          "count": 1800,
+          "avg_ms": 6.565500955000003
+        },
+        "candidate_query": {
+          "count": 1824,
+          "avg_ms": 0.4723972094298246
+        },
+        "post_lock_check": {
+          "count": 1800,
+          "avg_ms": 0.6571083938888888
+        },
+        "write_sql": {
+          "count": 1776,
+          "avg_ms": 1.5748359268018017
+        },
+        "tx_total": {
+          "count": 1824,
+          "avg_ms": 16.164187723135935
+        }
+      },
+      "card_assigned": {
+        "21": 461,
+        "22": 429,
+        "23": 453,
+        "24": 433
+      },
+      "mixed_by_len": {},
+      "long_booking_offered": 0,
+      "long_booking_accepted": 0,
+      "long_booking_accept_rate": null,
+      "innodb_row_lock_delta": {
+        "Innodb_row_lock_waits": 866,
+        "Innodb_row_lock_time": 20279
+      },
+      "lock_waits": {
+        "status": "OK",
+        "sample_ticks": 32,
+        "ok_ticks": 32,
+        "failed_ticks": 0,
+        "ticks_with_waits": 4,
+        "total_wait_observations": 109,
+        "max_concurrent_waits": 74,
+        "max_wait_age_secs_at_sample_time": 0,
+        "by_target": {
+          "card_day.PRIMARY": 109
+        },
+        "errors": []
+      },
+      "hotspot_rounds_check": null,
+      "reconciler_java_status": "OK",
+      "reconciler_java_clean": true,
+      "reconciler_java": {
+        "cutoffUtc": "2026-12-20T06:53:25.686626Z",
+        "clean": true,
+        "totalReservations": 2303,
+        "slotClaimMismatchCount": 0,
+        "quotaViolationCount": 0,
+        "overlapViolationCount": 0,
+        "startAtMismatchCount": 0,
+        "overdueHeldCount": 0,
+        "quarantinedCount": 0,
+        "oldestOverdueExpiresAt": null
+      },
+      "reconciler_sql_status": "OK",
+      "reconciler_sql_clean": true,
+      "reconciler_sql": {
+        "status": "OK",
+        "present": true,
+        "query_a_rows": 0,
+        "query_b_rows": 0,
+        "query_c_rows": 0,
+        "clean": true
+      }
+    }
+  ],
+  "all_groups_valid": true,
+  "all_rounds_valid": true,
+  "all_reconcilers_clean": true
+}

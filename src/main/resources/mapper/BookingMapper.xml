@@ -78,6 +78,34 @@
         FOR UPDATE
     </select>
 
+    <select id="existsPoolDay" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1
+            FROM pool_day
+            WHERE pool_id = #{poolId}
+              AND service_day = #{serviceDay}
+        )
+    </select>
+
+    <select id="lockCardDayForUpdate" resultType="java.lang.Long">
+        SELECT card_id
+        FROM card_day
+        WHERE card_id = #{cardId}
+          AND service_day = #{serviceDay}
+          AND pool_id = #{poolId}
+        FOR UPDATE
+    </select>
+
+    <select id="listCardSlotsInRange" resultType="java.lang.Integer">
+        SELECT slot_no
+        FROM slot_claim
+        WHERE card_id = #{cardId}
+          AND service_day = #{serviceDay}
+          AND slot_no &gt;= #{startSlot}
+          AND slot_no &lt; #{endExclusive}
+        ORDER BY slot_no ASC
+    </select>
+
     <select id="listMemberClaimedSlots" resultType="java.lang.Integer">
         SELECT slot_no
         FROM slot_claim
