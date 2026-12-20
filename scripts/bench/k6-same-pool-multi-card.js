@@ -60,6 +60,12 @@ export function handleSummary(data) {
   return buildSummaryOutput(data, {
     scenario: 'same-pool-multi-card',
     phase: PHASE,
+    runTag: RUN_TAG,
+    sampleIdemKeys: [
+      `${RUN_TAG}-${PHASE}-${SEED}-0`,
+      `${RUN_TAG}-${PHASE}-${SEED}-1`,
+      `${RUN_TAG}-${PHASE}-${SEED}-2`,
+    ],
     benchDay: BENCH_DAY,
     poolId: 2,
     rate: RATE,

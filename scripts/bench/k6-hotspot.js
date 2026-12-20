@@ -40,6 +40,8 @@ export function handleSummary(data) {
     scenario: 'hotspot',
     benchDay: BENCH_DAY,
     roundId: ROUND_ID,
+    runTag: RUN_TAG,
+    sampleIdemKeys: [`${RUN_TAG}-r${ROUND_ID}-m1001`, `${RUN_TAG}-r${ROUND_ID}-m1002`, `${RUN_TAG}-r${ROUND_ID}-m1003`],
     poolId: 1,
     vus: 100,
     appUrls: APP_URLS,

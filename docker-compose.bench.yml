@@ -23,8 +23,6 @@ services:
       - --innodb-lock-wait-timeout=5
       - --performance-schema=ON
       - --innodb-buffer-pool-size=512M
-    ports:
-      - "${SLOTLAB_BENCH_MYSQL_PORT:-13306}:3306"
     networks:
       - bench-net
     healthcheck:
@@ -54,7 +52,7 @@ services:
       SLOTLAB_EXPIRY_SCHEDULER_ENABLED: "${SLOTLAB_BENCH_EXPIRY_SCHEDULER:-false}"
       TZ: UTC
     ports:
-      - "${SLOTLAB_BENCH_APP1_PORT:-18081}:8080"
+      - "127.0.0.1:${SLOTLAB_BENCH_APP1_PORT:-18081}:8080"
     networks:
       - bench-net
     healthcheck:
@@ -86,7 +84,7 @@ services:
       SLOTLAB_EXPIRY_SCHEDULER_ENABLED: "${SLOTLAB_BENCH_EXPIRY_SCHEDULER:-false}"
       TZ: UTC
     ports:
-      - "${SLOTLAB_BENCH_APP2_PORT:-18082}:8080"
+      - "127.0.0.1:${SLOTLAB_BENCH_APP2_PORT:-18082}:8080"
     networks:
       - bench-net
     healthcheck:

@@ -8,18 +8,22 @@ Reads raw per-round outputs produced by scripts/bench/run-bench.ps1:
   - db-summary.json
   - reconciler-java.json
   - reconcile-sql.txt
-  - lock-waits.jsonl
+  - lock-waits.jsonl (non-hotspot scenarios)
+  - hotspot-rounds.json (hotspot scenario)
 
-Enforces all M3 statistical and reconciliation rules:
-  - Created throughput = DB-verified distinct created reservation IDs / window seconds
-    (never counts 200 replays or 409 rejections).
-  - P99 reported ONLY for HTTP 201 holds with sample count; suppressed when count < 100.
-  - Hold retry rate = (hold_retried_requests delta across both instances) /
+Enforces strict M3 evidence and statistical rules:
+  - Distinguishes "measured 0", "sample failed", and "missing file".
+  - Any round with missing required evidence, failed lock-wait sampling, DB/k6 mismatch,
+    hotspot sub-round failure, or reconciler failure is marked INVALID and EXCLUDED
+    from strategy-level median aggregation.
+  - Throughput wording: fixed arrival window initiated holds completed including
+    gracefulStop / arrival window seconds (cross-checked against DB distinct IDs).
+  - P99 reported ONLY for HTTP 201 holds with sample count >= 100.
+  - Hold retry rate = (hold.retried_requests delta across both instances) /
     (booking.operation{operation="hold"} delta across both instances, post-validation).
-  - Hold card-reselect rate = (hold_reselected_requests delta across both instances) /
+  - Hold card-reselect rate = (hold.reselected_requests delta across both instances) /
     (booking.operation{operation="hold"} delta across both instances, post-validation).
-  - Separates stage SQL/TX timings from MySQL performance_schema.data_lock_waits evidence
-    and labels sys.innodb_lock_waits.wait_age_secs as elapsed wait at sample time.
+  - Verifies identical request keys (runTag + seed + sampleIdemKeys) across A/B/C.
 """
 
 from __future__ import annotations
@@ -75,7 +79,6 @@ def index_prometheus(samples: list[tuple[str, dict[str, str], float]]) -> dict[t
 def compute_prom_delta(
     before_texts: list[str], after_texts: list[str]
 ) -> dict[tuple[str, tuple[tuple[str, str], ...]], float]:
-    """Sum (after - before) across all app instances for the exact same window."""
     if len(before_texts) != len(after_texts):
         raise ValueError("Mismatched before/after Prometheus snapshot counts")
     total_delta: dict[tuple[str, tuple[tuple[str, str], ...]], float] = defaultdict(float)
@@ -165,28 +168,53 @@ def k6_trend(metrics: dict[str, Any], name: str) -> dict[str, Any]:
 
 
 def summarize_lock_waits(jsonl_path: Path) -> dict[str, Any]:
+    """Distinguish MISSING vs FAILED (query_ok=false or 0 ticks) vs OK (measured 0 or >0)."""
     if not jsonl_path.exists():
         return {
+            "status": "MISSING",
             "sample_ticks": 0,
+            "ok_ticks": 0,
+            "failed_ticks": 0,
             "ticks_with_waits": 0,
             "total_wait_observations": 0,
-            "max_concurrent_waits": 0,
+            "max_concurrent_waits": None,
             "max_wait_age_secs_at_sample_time": None,
             "by_target": {},
+            "errors": [],
         }
+
     ticks = 0
+    ok_ticks = 0
+    failed_ticks = 0
     ticks_with_waits = 0
     total_obs = 0
     max_concurrent = 0
     max_age: int | None = None
     by_target: dict[str, int] = defaultdict(int)
+    errors: list[str] = []
 
     for raw in jsonl_path.read_text(encoding="utf-8-sig").splitlines():
         raw = raw.strip()
         if not raw:
             continue
         ticks += 1
-        rec = json.loads(raw)
+        try:
+            rec = json.loads(raw)
+        except json.JSONDecodeError as ex:
+            failed_ticks += 1
+            errors.append(f"invalid_json: {ex}")
+            continue
+
+        # Explicit query_ok check (default False if omitted so legacy/broken lines cannot fake 0 waits)
+        query_ok = rec.get("query_ok")
+        if query_ok is not True:
+            failed_ticks += 1
+            err = rec.get("error") or "query_ok is not true"
+            if len(errors) < 5:
+                errors.append(str(err))
+            continue
+
+        ok_ticks += 1
         waits = rec.get("waits") or []
         if isinstance(waits, dict):
             waits = [waits]
@@ -203,28 +231,35 @@ def summarize_lock_waits(jsonl_path: Path) -> dict[str, Any]:
                 age_i = int(age)
                 max_age = age_i if max_age is None else max(max_age, age_i)
 
+    if ticks == 0 or failed_ticks > 0:
+        status = "FAILED"
+    else:
+        status = "OK"
+
     return {
+        "status": status,
         "sample_ticks": ticks,
+        "ok_ticks": ok_ticks,
+        "failed_ticks": failed_ticks,
         "ticks_with_waits": ticks_with_waits,
         "total_wait_observations": total_obs,
-        "max_concurrent_waits": max_concurrent,
+        "max_concurrent_waits": max_concurrent if status == "OK" else None,
         "max_wait_age_secs_at_sample_time": max_age,
         "by_target": dict(sorted(by_target.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "errors": errors,
     }
 
 
 def parse_reconcile_sql_clean(sql_out_path: Path) -> dict[str, Any]:
     if not sql_out_path.exists():
-        return {"present": False, "clean": False, "details": "missing reconcile-sql.txt"}
+        return {"status": "MISSING", "present": False, "clean": False, "details": "missing reconcile-sql.txt"}
     text = sql_out_path.read_text(encoding="utf-8-sig", errors="replace")
-    # Expect run-bench.ps1 to emit structured JSON summary or section counts; support both
     try:
         parsed = json.loads(text)
         if isinstance(parsed, dict) and "clean" in parsed:
-            return {"present": True, **parsed}
+            return {"status": "OK" if parsed["clean"] else "FAILED", "present": True, **parsed}
     except json.JSONDecodeError:
         pass
-    # Fallback plain text check: look for markers emitted by run-bench.ps1
     q_a = q_b = q_c = None
     for line in text.splitlines():
         if line.startswith("QUERY_A_ROWS="):
@@ -234,38 +269,121 @@ def parse_reconcile_sql_clean(sql_out_path: Path) -> dict[str, Any]:
         elif line.startswith("QUERY_C_ROWS="):
             q_c = int(line.split("=", 1)[1].strip())
     if q_a is not None and q_b is not None and q_c is not None:
+        clean = (q_a == 0 and q_b == 0 and q_c == 0)
         return {
+            "status": "OK" if clean else "FAILED",
             "present": True,
             "query_a_rows": q_a,
             "query_b_rows": q_b,
             "query_c_rows": q_c,
-            "clean": (q_a == 0 and q_b == 0 and q_c == 0),
+            "clean": clean,
         }
-    return {"present": True, "clean": False, "details": "unparsed reconcile-sql.txt"}
+    return {"status": "FAILED", "present": True, "clean": False, "details": "unparsed reconcile-sql.txt"}
+
+
+def summarize_hotspot_rounds(hs_path: Path) -> dict[str, Any]:
+    if not hs_path.exists():
+        return {"status": "MISSING", "present": False, "all_passed": False, "total_rounds": 0, "passed_rounds": 0, "failed_rounds": 0}
+    try:
+        data = json.loads(hs_path.read_text(encoding="utf-8-sig"))
+    except json.JSONDecodeError as ex:
+        return {"status": "FAILED", "present": True, "all_passed": False, "error": str(ex)}
+
+    rounds_list = data.get("rounds")
+    if not isinstance(rounds_list, list) or not rounds_list:
+        return {"status": "FAILED", "present": True, "all_passed": False, "error": "empty hotspot rounds list"}
+
+    checked_passed = 0
+    checked_failed = 0
+    sum_201 = 0
+    sum_409_nc = 0
+    sum_503 = 0
+    sum_unexpected = 0
+    sum_timeout = 0
+    for item in rounds_list:
+        db_res = item.get("db_reservations")
+        db_claims = item.get("db_slot_claims")
+        k201 = int(item.get("k6_201", 0))
+        k200 = int(item.get("k6_200", 0))
+        k409nc = int(item.get("k6_409_no_card", 0))
+        k409oth = int(item.get("k6_409_other", 0))
+        k503 = int(item.get("k6_503", 0))
+        kOther = int(item.get("k6_other", 0))
+        kTo = int(item.get("k6_timeout", 0))
+        unexp = k200 + k409oth + kOther
+        ok = (db_res == 1 and db_claims == 2 and k201 == 1 and (k409nc + k503) == 99 and unexp == 0 and kTo == 0)
+        if ok:
+            checked_passed += 1
+        else:
+            checked_failed += 1
+        sum_201 += k201
+        sum_409_nc += k409nc
+        sum_503 += k503
+        sum_unexpected += unexp
+        sum_timeout += kTo
+
+    all_passed = (checked_failed == 0 and checked_passed == len(rounds_list))
+    return {
+        "status": "OK" if all_passed else "FAILED",
+        "present": True,
+        "all_passed": all_passed,
+        "total_rounds": len(rounds_list),
+        "passed_rounds": checked_passed,
+        "failed_rounds": checked_failed,
+        "sum_k6_201": sum_201,
+        "sum_k6_409_no_card": sum_409_nc,
+        "sum_k6_503": sum_503,
+        "sum_k6_unexpected": sum_unexpected,
+        "sum_k6_timeout": sum_timeout,
+    }
 
 
 def summarize_round(round_dir: Path, strategy: str, scenario: str, round_name: str) -> dict[str, Any]:
+    invalid_reasons: list[str] = []
     k6_path = round_dir / "k6-summary.json"
     k6_data = json.loads(k6_path.read_text(encoding="utf-8-sig"))
     metrics = k6_data.get("metrics", {})
     meta = k6_data.get("slotlab_meta", {})
 
-    window_seconds = parse_duration_seconds(meta.get("duration", "1s"))
-    if scenario == "hotspot":
-        window_seconds = max(1.0, window_seconds)
+    is_hotspot = (scenario == "hotspot")
+    window_seconds = 1.0 if is_hotspot else parse_duration_seconds(meta.get("duration", "1s"))
 
+    # 1. DB summary evidence (required for all scenarios)
     db_summary_path = round_dir / "db-summary.json"
-    db_summary = json.loads(db_summary_path.read_text(encoding="utf-8-sig")) if db_summary_path.exists() else {}
+    if not db_summary_path.exists():
+        db_summary: dict[str, Any] = {}
+        db_evidence_status = "MISSING"
+        db_created = None
+        invalid_reasons.append("missing_db_summary")
+    else:
+        db_summary = json.loads(db_summary_path.read_text(encoding="utf-8-sig"))
+        db_created = db_summary.get("distinct_created_reservations")
+        if db_created is None:
+            db_evidence_status = "MISSING"
+            invalid_reasons.append("missing_db_created_count")
+        else:
+            db_evidence_status = "OK"
 
-    before_texts = []
-    after_texts = []
+    # 2. Prometheus snapshots (all 4 required for non-hotspot scenarios)
+    missing_prom_files: list[str] = []
+    before_texts: list[str] = []
+    after_texts: list[str] = []
     for inst in ("app1", "app2"):
         b_path = round_dir / f"prom-{inst}-before.txt"
         a_path = round_dir / f"prom-{inst}-after.txt"
+        if not b_path.exists():
+            missing_prom_files.append(b_path.name)
+        if not a_path.exists():
+            missing_prom_files.append(a_path.name)
         if b_path.exists() and a_path.exists():
             before_texts.append(b_path.read_text(encoding="utf-8-sig"))
             after_texts.append(a_path.read_text(encoding="utf-8-sig"))
-    prom_deltas = compute_prom_delta(before_texts, after_texts) if before_texts else {}
+
+    prom_complete = (len(missing_prom_files) == 0)
+    if not is_hotspot and not prom_complete:
+        invalid_reasons.append("missing_prometheus:" + ",".join(missing_prom_files))
+    prom_deltas = compute_prom_delta(before_texts, after_texts) if prom_complete else None
+    prom_evidence_status = "OK" if prom_complete else "MISSING"
 
     strat_tag = strategy.lower()
     hold_201_k6 = k6_counter(metrics, "hold_status_201")
@@ -277,63 +395,84 @@ def summarize_round(round_dir: Path, strategy: str, scenario: str, round_name: s
     hold_timeout = k6_counter(metrics, "hold_timeout")
     dropped_iterations = k6_counter(metrics, "dropped_iterations")
 
-    db_created = db_summary.get("distinct_created_reservations")
-    effective_created = int(db_created) if db_created is not None else hold_201_k6
-    created_rps = effective_created / window_seconds if window_seconds > 0 else 0.0
-    db_matches_k6 = (db_created is None) or (int(db_created) == hold_201_k6)
+    if db_created is None:
+        db_matches_k6 = False
+        created_rps = None
+    else:
+        db_matches_k6 = (int(db_created) == hold_201_k6)
+        if not db_matches_k6:
+            invalid_reasons.append(f"db_k6_201_mismatch:{db_created}!={hold_201_k6}")
+        created_rps = (int(db_created) / window_seconds) if window_seconds > 0 else None
 
     hold_201_trend = k6_trend(metrics, "hold_201_duration")
     cancel_trend = k6_trend(metrics, "cancel_duration")
 
-    # Server-side Prometheus window deltas (summed across both instances)
-    hold_server_total = sum_metric(
-        prom_deltas,
-        "slotlab_booking_operation_seconds_count",
-        {"strategy": strat_tag, "operation": "hold"},
-    )
-    hold_retried_reqs = sum_metric(
-        prom_deltas,
-        "slotlab_booking_hold_retried_requests_total",
-        {"strategy": strat_tag},
-    )
-    hold_reselected_reqs = sum_metric(
-        prom_deltas,
-        "slotlab_booking_hold_reselected_requests_total",
-        {"strategy": strat_tag},
-    )
-    hold_retries_by_reason = group_metric_by_label(
-        prom_deltas,
-        "slotlab_booking_retry_total",
-        "reason",
-        {"strategy": strat_tag, "operation": "hold"},
-    )
-    hold_retry_total = sum(hold_retries_by_reason.values())
-
-    hold_retry_rate = (hold_retried_reqs / hold_server_total) if hold_server_total > 0 else 0.0
-    hold_reselect_rate = (hold_reselected_reqs / hold_server_total) if hold_server_total > 0 else 0.0
-
-    # Stage mean durations in ms (hold operation)
-    stages: dict[str, dict[str, float | int]] = {}
-    for stage in ("member_lock", "schedule_lock", "candidate_query", "post_lock_check", "write_sql", "tx_total"):
-        cnt = sum_metric(
+    # Server-side Prometheus window deltas (None when Prometheus evidence is missing)
+    if prom_deltas is not None:
+        hold_server_total = int(round(sum_metric(
             prom_deltas,
-            "slotlab_booking_stage_duration_seconds_count",
-            {"strategy": strat_tag, "operation": "hold", "stage": stage},
-        )
-        total_sec = sum_metric(
+            "slotlab_booking_operation_seconds_count",
+            {"strategy": strat_tag, "operation": "hold"},
+        )))
+        hold_retried_reqs = int(round(sum_metric(
             prom_deltas,
-            "slotlab_booking_stage_duration_seconds_sum",
-            {"strategy": strat_tag, "operation": "hold", "stage": stage},
-        )
-        if cnt > 0:
-            stages[stage] = {"count": int(round(cnt)), "avg_ms": (total_sec / cnt) * 1000.0}
+            "slotlab_booking_hold_retried_requests_total",
+            {"strategy": strat_tag},
+        )))
+        hold_reselected_reqs = int(round(sum_metric(
+            prom_deltas,
+            "slotlab_booking_hold_reselected_requests_total",
+            {"strategy": strat_tag},
+        )))
+        hold_retries_by_reason = {
+            k: int(round(v))
+            for k, v in group_metric_by_label(
+                prom_deltas,
+                "slotlab_booking_retry_total",
+                "reason",
+                {"strategy": strat_tag, "operation": "hold"},
+            ).items()
+        }
+        hold_retry_total = sum(hold_retries_by_reason.values())
+        hold_retry_rate = (hold_retried_reqs / hold_server_total) if hold_server_total > 0 else None
+        hold_reselect_rate = (hold_reselected_reqs / hold_server_total) if hold_server_total > 0 else None
+        if not is_hotspot and hold_server_total == 0:
+            invalid_reasons.append("zero_server_hold_metric_delta")
 
-    card_assigned = group_metric_by_label(
-        prom_deltas,
-        "slotlab_booking_card_assigned_total",
-        "card",
-        {"strategy": strat_tag},
-    )
+        stages: dict[str, dict[str, float | int]] = {}
+        for stage in ("member_lock", "schedule_lock", "candidate_query", "post_lock_check", "write_sql", "tx_total"):
+            cnt = sum_metric(
+                prom_deltas,
+                "slotlab_booking_stage_duration_seconds_count",
+                {"strategy": strat_tag, "operation": "hold", "stage": stage},
+            )
+            total_sec = sum_metric(
+                prom_deltas,
+                "slotlab_booking_stage_duration_seconds_sum",
+                {"strategy": strat_tag, "operation": "hold", "stage": stage},
+            )
+            if cnt > 0:
+                stages[stage] = {"count": int(round(cnt)), "avg_ms": (total_sec / cnt) * 1000.0}
+
+        card_assigned = {
+            k: int(round(v))
+            for k, v in group_metric_by_label(
+                prom_deltas,
+                "slotlab_booking_card_assigned_total",
+                "card",
+                {"strategy": strat_tag},
+            ).items()
+        }
+    else:
+        hold_server_total = None
+        hold_retried_reqs = None
+        hold_reselected_reqs = None
+        hold_retries_by_reason = None
+        hold_retry_total = None
+        hold_retry_rate = None
+        hold_reselect_rate = None
+        stages = {}
+        card_assigned = {}
 
     # Mixed-length per-duration acceptance rates
     mixed_by_len: dict[str, dict[str, Any]] = {}
@@ -353,19 +492,48 @@ def summarize_round(round_dir: Path, strategy: str, scenario: str, round_name: s
                 long_accepted += acc
     long_accept_rate = (long_accepted / long_offered) if long_offered > 0 else None
 
-    # Reconcilers
+    # 3. Reconcilers (both Java A-D and SQL A-C+D required)
     java_rec_path = round_dir / "reconciler-java.json"
-    java_rec = json.loads(java_rec_path.read_text(encoding="utf-8-sig")) if java_rec_path.exists() else {"clean": False}
+    if not java_rec_path.exists():
+        java_rec: dict[str, Any] = {"status": "MISSING", "clean": False}
+        java_rec_status = "MISSING"
+        invalid_reasons.append("missing_reconciler_java")
+    else:
+        java_rec = json.loads(java_rec_path.read_text(encoding="utf-8-sig"))
+        java_rec_status = "OK" if bool(java_rec.get("clean", False)) else "FAILED"
+        if java_rec_status != "OK":
+            invalid_reasons.append("reconciler_java_failed")
+
     sql_rec = parse_reconcile_sql_clean(round_dir / "reconcile-sql.txt")
+    sql_rec_status = sql_rec["status"]
+    if sql_rec_status != "OK":
+        invalid_reasons.append(f"reconciler_sql_{sql_rec_status.lower()}")
+
+    # 4. Lock-wait sampler (required for non-hotspot scenarios)
     lock_waits = summarize_lock_waits(round_dir / "lock-waits.jsonl")
+    if not is_hotspot and lock_waits["status"] != "OK":
+        invalid_reasons.append(f"lock_waits_{lock_waits['status'].lower()}")
+
+    # 5. Hotspot per-round verification (required for hotspot scenario)
+    hotspot_check = summarize_hotspot_rounds(round_dir / "hotspot-rounds.json") if is_hotspot else None
+    if is_hotspot and hotspot_check and hotspot_check["status"] != "OK":
+        invalid_reasons.append(f"hotspot_rounds_{hotspot_check['status'].lower()}")
+
+    round_valid = (len(invalid_reasons) == 0)
 
     return {
         "scenario": scenario,
         "strategy": strategy,
         "round": round_name,
+        "round_valid": round_valid,
+        "invalid_reasons": invalid_reasons,
+        "run_tag": meta.get("runTag"),
+        "sample_idem_keys": meta.get("sampleIdemKeys"),
         "window_seconds": window_seconds,
         "rate_target": meta.get("rate"),
         "seed": meta.get("seed"),
+        "db_evidence_status": db_evidence_status,
+        "prom_evidence_status": prom_evidence_status,
         "k6_hold_201": hold_201_k6,
         "db_created_distinct_ids": db_created,
         "db_matches_k6": db_matches_k6,
@@ -381,37 +549,65 @@ def summarize_round(round_dir: Path, strategy: str, scenario: str, round_name: s
         "cancel_latency_ms": cancel_trend,
         "cancel_200": k6_counter(metrics, "cancel_200"),
         "cancel_other": k6_counter(metrics, "cancel_other"),
-        "server_hold_total_post_validation": int(round(hold_server_total)),
-        "hold_retried_requests": int(round(hold_retried_reqs)),
-        "hold_reselected_requests": int(round(hold_reselected_reqs)),
-        "hold_retry_total": int(round(hold_retry_total)),
-        "hold_retries_by_reason": {k: int(round(v)) for k, v in hold_retries_by_reason.items()},
+        "server_hold_total_post_validation": hold_server_total,
+        "hold_retried_requests": hold_retried_reqs,
+        "hold_reselected_requests": hold_reselected_reqs,
+        "hold_retry_total": hold_retry_total,
+        "hold_retries_by_reason": hold_retries_by_reason,
         "hold_retry_rate": hold_retry_rate,
         "hold_reselect_rate": hold_reselect_rate,
         "stage_avg_ms": stages,
-        "card_assigned": {k: int(round(v)) for k, v in card_assigned.items()},
+        "card_assigned": card_assigned,
         "mixed_by_len": mixed_by_len,
         "long_booking_offered": long_offered,
         "long_booking_accepted": long_accepted,
         "long_booking_accept_rate": long_accept_rate,
         "innodb_row_lock_delta": db_summary.get("innodb_row_lock_delta", {}),
         "lock_waits": lock_waits,
-        "reconciler_java_clean": bool(java_rec.get("clean", False)),
+        "hotspot_rounds_check": hotspot_check,
+        "reconciler_java_status": java_rec_status,
+        "reconciler_java_clean": (java_rec_status == "OK"),
         "reconciler_java": java_rec,
-        "reconciler_sql_clean": bool(sql_rec.get("clean", False)),
+        "reconciler_sql_status": sql_rec_status,
+        "reconciler_sql_clean": (sql_rec_status == "OK"),
         "reconciler_sql": sql_rec,
     }
 
 
-def fmt_num(val: float | None, digits: int = 2) -> str:
+def check_input_key_parity(rounds: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Verify A/B/C in the same (scenario, round) used identical run_tag, seed, and sample_idem_keys."""
+    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in rounds:
+        groups[f"{r['scenario']}/{r['round']}"].append(r)
+
+    report: dict[str, dict[str, Any]] = {}
+    for key, items in sorted(groups.items()):
+        sigs = {
+            (
+                item.get("run_tag"),
+                item.get("seed"),
+                tuple(item.get("sample_idem_keys") or ()),
+            )
+            for item in items
+        }
+        report[key] = {
+            "strategies": sorted(item["strategy"] for item in items),
+            "identical_request_inputs": (len(sigs) == 1 and next(iter(sigs))[0] is not None),
+            "run_tags": sorted({str(item.get("run_tag")) for item in items}),
+            "seeds": sorted({str(item.get("seed")) for item in items}),
+        }
+    return report
+
+
+def fmt_num(val: float | None, digits: int = 2, missing_label: str = "N/A") -> str:
     if val is None:
-        return "N/A"
+        return missing_label
     return f"{val:.{digits}f}"
 
 
-def fmt_pct(val: float | None) -> str:
+def fmt_pct(val: float | None, missing_label: str = "N/A") -> str:
     if val is None:
-        return "N/A"
+        return missing_label
     return f"{val * 100.0:.2f}%"
 
 
@@ -427,7 +623,12 @@ def median_or_none(values: list[float | None]) -> float | None:
     return statistics.median(clean) if clean else None
 
 
-def render_markdown(run_dir: Path, rounds: list[dict[str, Any]], manifest: dict[str, Any]) -> str:
+def render_markdown(
+    run_dir: Path,
+    rounds: list[dict[str, Any]],
+    manifest: dict[str, Any],
+    input_parity: dict[str, dict[str, Any]],
+) -> str:
     lines: list[str] = []
     lines.append("# SlotLab M3 A/B/C Lock-Granularity Benchmark Summary")
     lines.append("")
@@ -438,6 +639,19 @@ def render_markdown(run_dir: Path, rounds: list[dict[str, Any]], manifest: dict[
             lines.append(f"- **{k}**: `{v}`")
         lines.append("")
 
+    if input_parity:
+        lines.append("## A/B/C Request Input Parity Check")
+        lines.append("")
+        lines.append("| Scenario / Round | Strategies | Identical Keys (`runTag` + `seed` + `sampleIdemKeys`) | `runTag` | `seed` |")
+        lines.append("| :--- | :--- | :--- | :--- | :--- |")
+        for k, v in input_parity.items():
+            lines.append(
+                f"| `{k}` | {', '.join(v['strategies'])} | "
+                f"{'MATCH' if v['identical_request_inputs'] else 'MISMATCH'} | "
+                f"{', '.join(v['run_tags'])} | {', '.join(v['seeds'])} |"
+            )
+        lines.append("")
+
     by_scenario: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in rounds:
         by_scenario[r["scenario"]].append(r)
@@ -446,21 +660,50 @@ def render_markdown(run_dir: Path, rounds: list[dict[str, Any]], manifest: dict[
         lines.append(f"## Scenario: `{scenario}`")
         lines.append("")
         lines.append(
-            "> 口径说明：`Created/s = 库内去重首次创建预约 ID 数 ÷ 窗口秒数`（不含 200 重放与 409 拒绝）；"
+            "> 口径说明：`Created/s = 固定发压窗口内发起、含收尾（gracefulStop）完成的首次创建成功不同预约 ID 数 ÷ 发压窗口秒数`"
+            "（按库内起始 ID 水位核对，不含 200 重放与 409 拒绝）；"
             "`创建请求重试率 = 两实例同窗口 hold.retried_requests 增量 ÷ booking.operation{operation=\"hold\"} 增量`；"
-            "`选卡重选率 = 两实例同窗口 hold.reselected_requests 增量 ÷ booking.operation{operation=\"hold\"} 增量`（分母自请求参数与时段窗口校验通过后记录）。"
+            "`选卡重选率 = 两实例同窗口 hold.reselected_requests 增量 ÷ booking.operation{operation=\"hold\"} 增量`"
+            "（分母自请求参数与时段窗口校验通过后记录）。证据缺失或采样失败的轮次标为 `INVALID` 并排除出策略中位数统计。"
         )
         lines.append("")
 
-        # Strategy-level median summary
         by_strat: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for r in s_rounds:
             by_strat[r["strategy"]].append(r)
 
-        lines.append("### Strategy Summary (Median across rounds)")
+        if scenario == "hotspot":
+            lines.append("### Hotspot Correctness Summary (All Sub-Rounds Checked)")
+            lines.append("")
+            lines.append("| Strategy | Round Status | Sub-Rounds Passed/Total | Total 201 | Total 409_NO_CARD | Total 503 | Unexpected / Timeout | Reconcile (Java/SQL) |")
+            lines.append("| :--- | :--- | ---: | ---: | ---: | ---: | :--- | :--- |")
+            for strat in ("V1_POOL", "V2_CARD", "V2_CARD_HASHED"):
+                items = by_strat.get(strat)
+                if not items:
+                    continue
+                r = items[0]
+                hs = r.get("hotspot_rounds_check") or {}
+                if hs.get("status") == "OK":
+                    lines.append(
+                        f"| `{strat}` | {'VALID' if r['round_valid'] else 'INVALID'} | "
+                        f"{hs['passed_rounds']}/{hs['total_rounds']} | {hs['sum_k6_201']} | "
+                        f"{hs['sum_k6_409_no_card']} | {hs['sum_k6_503']} | "
+                        f"{hs['sum_k6_unexpected']} / {hs['sum_k6_timeout']} | "
+                        f"{r['reconciler_java_status']} / {r['reconciler_sql_status']} |"
+                    )
+                else:
+                    lines.append(
+                        f"| `{strat}` | INVALID ({', '.join(r['invalid_reasons'])}) | "
+                        f"{hs.get('status', 'MISSING')} | - | - | - | - | "
+                        f"{r['reconciler_java_status']} / {r['reconciler_sql_status']} |"
+                    )
+            lines.append("")
+            continue
+
+        lines.append("### Strategy Summary (Median across VALID rounds only)")
         lines.append("")
         lines.append(
-            "| Strategy | Rounds | Created/s (med) | 201 P95 (med) | 201 P99 (med) | 409 / 503 / Timeout | "
+            "| Strategy | Valid/Total Rounds | Created/s (med) | 201 P95 (med) | 201 P99 (med) | 409 / 503 / Timeout | "
             "创建请求重试率 | 选卡重选率 | Hold 重试次数 | Dropped | Long(>=4) Accept | Reconcile (Java/SQL) |"
         )
         lines.append(
@@ -470,60 +713,84 @@ def render_markdown(run_dir: Path, rounds: list[dict[str, Any]], manifest: dict[
             items = by_strat.get(strat)
             if not items:
                 continue
-            rps_med = median_or_none([x["created_rps"] for x in items])
-            p95_med = median_or_none([x["hold_201_latency_ms"]["p95"] for x in items])
-            p99_vals = [x["hold_201_latency_ms"]["p99"] for x in items if x["hold_201_latency_ms"]["p99_valid"]]
-            total_201_n = sum(x["hold_201_latency_ms"]["count"] for x in items)
+            valid_items = [x for x in items if x["round_valid"]]
+            if not valid_items:
+                lines.append(
+                    f"| `{strat}` | 0/{len(items)} | INVALID | INVALID | INVALID | - | "
+                    f"INVALID | INVALID | - | - | - | FAIL |"
+                )
+                continue
+            rps_med = median_or_none([x["created_rps"] for x in valid_items])
+            p95_med = median_or_none([x["hold_201_latency_ms"]["p95"] for x in valid_items])
+            p99_vals = [x["hold_201_latency_ms"]["p99"] for x in valid_items if x["hold_201_latency_ms"]["p99_valid"]]
+            total_201_n = sum(x["hold_201_latency_ms"]["count"] for x in valid_items)
             p99_str = (
                 f"{statistics.median(p99_vals):.2f} ms (sum n={total_201_n})"
-                if len(p99_vals) == len(items) and p99_vals
+                if len(p99_vals) == len(valid_items) and p99_vals
                 else f"N/A (sample < {MIN_P99_SAMPLES})"
             )
-            c409 = sum(x["hold_409_no_card"] + x["hold_409_other"] for x in items)
-            c503 = sum(x["hold_503"] for x in items)
-            cto = sum(x["hold_timeout"] for x in items)
-            retry_rate_med = median_or_none([x["hold_retry_rate"] for x in items])
-            reselect_rate_med = median_or_none([x["hold_reselect_rate"] for x in items])
-            retry_total_sum = sum(x["hold_retry_total"] for x in items)
-            dropped_sum = sum(x["dropped_iterations"] for x in items)
-            long_med = median_or_none([x["long_booking_accept_rate"] for x in items])
-            all_java_clean = all(x["reconciler_java_clean"] for x in items)
-            all_sql_clean = all(x["reconciler_sql_clean"] for x in items)
+            c409 = sum(x["hold_409_no_card"] + x["hold_409_other"] for x in valid_items)
+            c503 = sum(x["hold_503"] for x in valid_items)
+            cto = sum(x["hold_timeout"] for x in valid_items)
+            retry_rate_med = median_or_none([x["hold_retry_rate"] for x in valid_items])
+            reselect_rate_med = median_or_none([x["hold_reselect_rate"] for x in valid_items])
+            retry_total_sum = sum(x["hold_retry_total"] for x in valid_items if x["hold_retry_total"] is not None)
+            dropped_sum = sum(x["dropped_iterations"] for x in valid_items)
+            long_med = median_or_none([x["long_booking_accept_rate"] for x in valid_items])
             lines.append(
-                f"| `{strat}` | {len(items)} | {fmt_num(rps_med)} | {fmt_num(p95_med)} ms | {p99_str} | "
-                f"{c409} / {c503} / {cto} | {fmt_pct(retry_rate_med)} | {fmt_pct(reselect_rate_med)} | "
-                f"{retry_total_sum} | {dropped_sum} | {fmt_pct(long_med)} | "
-                f"{'CLEAN' if all_java_clean else 'FAIL'} / {'CLEAN' if all_sql_clean else 'FAIL'} |"
+                f"| `{strat}` | {len(valid_items)}/{len(items)} | {fmt_num(rps_med)} | {fmt_num(p95_med)} ms | {p99_str} | "
+                f"{c409} / {c503} / {cto} | {fmt_pct(retry_rate_med, 'MISSING')} | {fmt_pct(reselect_rate_med, 'MISSING')} | "
+                f"{retry_total_sum} | {dropped_sum} | {fmt_pct(long_med)} | CLEAN / CLEAN |"
             )
         lines.append("")
 
         lines.append("### Per-Round Details & Lock-Wait Evidence")
         lines.append("")
         lines.append(
-            "| Strategy | Round | DB==k6 201 | Created/s | 201 P95 | 201 P99 | Stage avg ms (`schedule_lock` / `write_sql` / `tx_total`) | "
-            "`data_lock_waits` Targets (obs) | Max `wait_age_secs` (at sample time) | Card Dist |"
+            "| Strategy | Round | Status | DB==k6 201 | Created/s | 201 P95 | 201 P99 | "
+            "Retry / Reselect Rate | Stage avg ms (`schedule_lock` / `write_sql` / `tx_total`) | "
+            "`data_lock_waits` (status / targets) | Max `wait_age_secs` (at sample time) | Card Dist |"
         )
         lines.append(
-            "| :--- | :--- | :--- | ---: | ---: | :--- | :--- | :--- | :--- | :--- |"
+            "| :--- | :--- | :--- | :--- | ---: | ---: | :--- | :--- | :--- | :--- | :--- | :--- |"
         )
         for r in sorted(s_rounds, key=lambda x: (x["strategy"], x["round"])):
-            st = r["stage_avg_ms"]
-            sl = fmt_num(st.get("schedule_lock", {}).get("avg_ms"))
-            ws = fmt_num(st.get("write_sql", {}).get("avg_ms"))
-            tx = fmt_num(st.get("tx_total", {}).get("avg_ms"))
+            status_str = "VALID" if r["round_valid"] else f"INVALID ({'; '.join(r['invalid_reasons'])})"
+            if r["db_evidence_status"] != "OK":
+                db_str = f"MISSING ({r['k6_hold_201']}/-)"
+            else:
+                db_str = f"{'OK' if r['db_matches_k6'] else 'MISMATCH'} ({r['k6_hold_201']}/{r['db_created_distinct_ids']})"
+
+            if r["prom_evidence_status"] != "OK":
+                rates_str = "MISSING / MISSING"
+                stage_str = "MISSING"
+                cards = "MISSING"
+            else:
+                rates_str = f"{fmt_pct(r['hold_retry_rate'])} / {fmt_pct(r['hold_reselect_rate'])}"
+                st = r["stage_avg_ms"]
+                sl = fmt_num(st.get("schedule_lock", {}).get("avg_ms"))
+                ws = fmt_num(st.get("write_sql", {}).get("avg_ms"))
+                tx = fmt_num(st.get("tx_total", {}).get("avg_ms"))
+                stage_str = f"{sl} / {ws} / {tx}"
+                cards = ", ".join(f"c{k}:{v}" for k, v in r["card_assigned"].items()) or "0"
+
             lw = r["lock_waits"]
-            targets = ", ".join(f"{k}:{v}" for k, v in lw["by_target"].items()) or "none"
-            max_age = (
-                f"{lw['max_wait_age_secs_at_sample_time']}s"
-                if lw["max_wait_age_secs_at_sample_time"] is not None
-                else "0/none"
-            )
-            cards = ", ".join(f"c{k}:{v}" for k, v in r["card_assigned"].items()) or "-"
+            if lw["status"] == "OK":
+                targets = ", ".join(f"{k}:{v}" for k, v in lw["by_target"].items()) or f"0 waits ({lw['ok_ticks']} ticks)"
+                lw_str = f"OK: {targets}"
+                max_age = (
+                    f"{lw['max_wait_age_secs_at_sample_time']}s"
+                    if lw["max_wait_age_secs_at_sample_time"] is not None
+                    else "0 (measured)"
+                )
+            else:
+                lw_str = f"{lw['status']} (ok={lw['ok_ticks']}, fail={lw['failed_ticks']})"
+                max_age = lw["status"]
+
             lines.append(
-                f"| `{r['strategy']}` | `{r['round']}` | "
-                f"{'OK' if r['db_matches_k6'] else 'MISMATCH'} ({r['k6_hold_201']}/{r['db_created_distinct_ids']}) | "
-                f"{fmt_num(r['created_rps'])} | {fmt_num(r['hold_201_latency_ms']['p95'])} ms | "
-                f"{fmt_p99(r['hold_201_latency_ms'])} | {sl} / {ws} / {tx} | {targets} | {max_age} | {cards} |"
+                f"| `{r['strategy']}` | `{r['round']}` | {status_str} | {db_str} | "
+                f"{fmt_num(r['created_rps'], missing_label='MISSING')} | {fmt_num(r['hold_201_latency_ms']['p95'])} ms | "
+                f"{fmt_p99(r['hold_201_latency_ms'])} | {rates_str} | {stage_str} | {lw_str} | {max_age} | {cards} |"
             )
         lines.append("")
 
@@ -544,17 +811,18 @@ def discover_and_summarize(run_dir: Path) -> tuple[dict[str, Any], str]:
             scenario = round_dir.parent.parent.name
             rounds.append(summarize_round(round_dir, strategy, scenario, round_name))
 
+    input_parity = check_input_key_parity(rounds)
     summary_obj = {
         "run_dir": str(run_dir),
         "manifest": manifest,
+        "input_key_parity": input_parity,
         "rounds": rounds,
-        "all_reconcilers_clean": all(
-            r["reconciler_java_clean"] and r["reconciler_sql_clean"] for r in rounds
-        )
-        if rounds
-        else False,
+        "all_rounds_valid": (len(rounds) > 0 and all(r["round_valid"] for r in rounds)),
+        "all_reconcilers_clean": (
+            len(rounds) > 0 and all(r["reconciler_java_clean"] and r["reconciler_sql_clean"] for r in rounds)
+        ),
     }
-    markdown = render_markdown(run_dir, rounds, manifest)
+    markdown = render_markdown(run_dir, rounds, manifest, input_parity)
     return summary_obj, markdown
 
 
@@ -566,7 +834,10 @@ def main() -> None:
     summary_obj, markdown = discover_and_summarize(args.run_dir)
     (args.run_dir / "summary.json").write_text(json.dumps(summary_obj, indent=2, ensure_ascii=False), encoding="utf-8")
     (args.run_dir / "summary.md").write_text(markdown, encoding="utf-8")
-    print(f"Wrote {args.run_dir / 'summary.json'} and {args.run_dir / 'summary.md'} ({len(summary_obj['rounds'])} rounds)")
+    print(
+        f"Wrote {args.run_dir / 'summary.json'} and {args.run_dir / 'summary.md'} "
+        f"({len(summary_obj['rounds'])} rounds, all_valid={summary_obj['all_rounds_valid']})"
+    )
 
 
 if __name__ == "__main__":

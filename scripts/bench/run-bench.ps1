@@ -280,7 +280,15 @@ try {
                     Write-Host "[bench] Running hotspot correctness sprint ($HotspotRounds rounds) for $strategy..."
                     $hsOut = Join-Path $runDir "raw\hotspot\$strategy\round-1"
                     New-Item -ItemType Directory -Path $hsOut -Force | Out-Null
-                    $total201 = 0
+                    $hotspotRoundsList = @()
+                    $passedCount = 0
+                    $failedCount = 0
+                    $sum201 = 0
+                    $sum409NoCard = 0
+                    $sum503 = 0
+                    $sumUnexpected = 0
+                    $sumTimeouts = 0
+
                     for ($h = 1; $h -le $HotspotRounds; $h++) {
                         Reset-BenchDb
                         $tmpHs = Join-Path $hsOut "sub-$h"
@@ -288,22 +296,71 @@ try {
                         Invoke-K6Script -ScriptRelName "k6-hotspot.js" -OutDir $tmpHs -EnvVars @{
                             BENCH_DAY = $benchDay
                             ROUND_ID = "$h"
-                            RUN_TAG = "hs-$strategy-$h"
+                            RUN_TAG = "hs"
                         }
                         $cnt = [int](Invoke-MySql -Sql "SELECT COUNT(*) FROM reservation;").Trim()
                         $claims = [int](Invoke-MySql -Sql "SELECT COUNT(*) FROM slot_claim;").Trim()
-                        if ($cnt -ne 1 -or $claims -ne 2) {
-                            throw "Hotspot round $h under $strategy expected (1 reservation, 2 slot_claims), got ($cnt, $claims)"
+
+                        $subSummary = Get-Content -Raw -Path (Join-Path $tmpHs "k6-summary.json") | ConvertFrom-Json
+                        $m = $subSummary.metrics
+                        $k201 = if ($m.hold_status_201) { [int]$m.hold_status_201.values.count } else { 0 }
+                        $k200 = if ($m.hold_status_200) { [int]$m.hold_status_200.values.count } else { 0 }
+                        $k409nc = if ($m.hold_status_409_no_card) { [int]$m.hold_status_409_no_card.values.count } else { 0 }
+                        $k409oth = if ($m.hold_status_409_other) { [int]$m.hold_status_409_other.values.count } else { 0 }
+                        $k503 = if ($m.hold_status_503) { [int]$m.hold_status_503.values.count } else { 0 }
+                        $kOther = if ($m.hold_status_other) { [int]$m.hold_status_other.values.count } else { 0 }
+                        $kTimeout = if ($m.hold_timeout) { [int]$m.hold_timeout.values.count } else { 0 }
+                        $kUnexpected = $k200 + $k409oth + $kOther
+
+                        $roundOk = ($cnt -eq 1) -and ($claims -eq 2) -and ($k201 -eq 1) `
+                            -and (($k409nc + $k503) -eq 99) -and ($kUnexpected -eq 0) -and ($kTimeout -eq 0)
+                        if ($roundOk) { $passedCount++ } else { $failedCount++ }
+                        $sum201 += $k201
+                        $sum409NoCard += $k409nc
+                        $sum503 += $k503
+                        $sumUnexpected += $kUnexpected
+                        $sumTimeouts += $kTimeout
+
+                        $hotspotRoundsList += [ordered]@{
+                            sub_round = $h
+                            db_reservations = $cnt
+                            db_slot_claims = $claims
+                            k6_201 = $k201
+                            k6_200 = $k200
+                            k6_409_no_card = $k409nc
+                            k6_409_other = $k409oth
+                            k6_503 = $k503
+                            k6_other = $kOther
+                            k6_timeout = $kTimeout
+                            passed = $roundOk
                         }
-                        $total201 += $cnt
+
+                        if (-not $roundOk) {
+                            throw "Hotspot round $h under $strategy failed: db=($cnt,$claims) k6=(201:$k201,409nc:$k409nc,503:$k503,unexp:$kUnexpected,to:$kTimeout)"
+                        }
                         if ($h -eq $HotspotRounds) {
                             Copy-Item -Path (Join-Path $tmpHs "k6-summary.json") -Destination (Join-Path $hsOut "k6-summary.json") -Force
                             $cutoffIso = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ")
                             Invoke-Reconcilers -OutDir $hsOut -CutoffIso $cutoffIso
+                            $hsRoundsObj = [ordered]@{
+                                strategy = $strategy
+                                total_rounds = $HotspotRounds
+                                passed_rounds = $passedCount
+                                failed_rounds = $failedCount
+                                sum_k6_201 = $sum201
+                                sum_k6_409_no_card = $sum409NoCard
+                                sum_k6_503 = $sum503
+                                sum_k6_unexpected = $sumUnexpected
+                                sum_k6_timeout = $sumTimeouts
+                                rounds = $hotspotRoundsList
+                            }
+                            Write-Utf8File -Path (Join-Path $hsOut "hotspot-rounds.json") -Content (($hsRoundsObj | ConvertTo-Json -Depth 5) + "`n")
                             $hsDb = [ordered]@{
                                 distinct_created_reservations = 1
-                                hotspot_rounds_passed = $HotspotRounds
-                                total_201_across_rounds = $total201
+                                hotspot_rounds_total = $HotspotRounds
+                                hotspot_rounds_passed = $passedCount
+                                hotspot_rounds_failed = $failedCount
+                                total_201_across_rounds = $sum201
                             }
                             Write-Utf8File -Path (Join-Path $hsOut "db-summary.json") -Content (($hsDb | ConvertTo-Json) + "`n")
                         }
@@ -320,7 +377,7 @@ try {
                 Write-Host "[bench] Scenario=$scenarioSlug Strategy=$strategy Round=$roundIdx (warmup=${WarmupSeconds}s, measure=${MeasureSeconds}s, rate=${Rate}rps)"
                 Reset-BenchDb
 
-                # Warmup phase (results discarded)
+                # Warmup phase (results discarded; strategy-agnostic RUN_TAG keeps A/B/C input keys identical)
                 $warmDir = Join-Path $roundDir "warmup"
                 New-Item -ItemType Directory -Path $warmDir -Force | Out-Null
                 Invoke-K6Script -ScriptRelName $scriptName -OutDir $warmDir -EnvVars @{
@@ -329,7 +386,7 @@ try {
                     DURATION = "${WarmupSeconds}s"
                     SEED = "$($Seed + 1000 + $roundIdx)"
                     CANCEL_DELAY_MS = $cancelDelay
-                    RUN_TAG = "warm-$strategy-r$roundIdx"
+                    RUN_TAG = "warm-$scenarioSlug-r$roundIdx"
                     PHASE = "warmup"
                 }
                 Start-Sleep -Seconds 2
@@ -359,7 +416,7 @@ try {
                         DURATION = "${MeasureSeconds}s"
                         SEED = "$($Seed + $roundIdx)"
                         CANCEL_DELAY_MS = $cancelDelay
-                        RUN_TAG = "meas-$strategy-r$roundIdx"
+                        RUN_TAG = "meas-$scenarioSlug-r$roundIdx"
                         PHASE = "measure"
                     }
                 } finally {
