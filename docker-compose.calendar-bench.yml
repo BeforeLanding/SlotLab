@@ -1,0 +1,144 @@
+# Fixed-quota dual-instance + Redis benchmark topology for SlotLab M4 calendar cache experiments.
+# Does NOT touch M3's docker-compose.bench.yml.
+# Build JAR first: mvn -o package -DskipTests
+# App ports are strictly bound to 127.0.0.1; MySQL and Redis publish NO host ports.
+
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: slotlab-cal-mysql
+    cpus: 2.0
+    mem_limit: 2g
+    environment:
+      MYSQL_DATABASE: slotlab
+      MYSQL_USER: slotlab
+      MYSQL_PASSWORD: slotlab_bench_password
+      MYSQL_ROOT_PASSWORD: slotlab_bench_root_password
+      TZ: UTC
+    command:
+      - --default-time-zone=+00:00
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --transaction-isolation=READ-COMMITTED
+      - --innodb-lock-wait-timeout=5
+      - --performance-schema=ON
+      - --innodb-buffer-pool-size=512M
+    networks:
+      - cal-bench-net
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uslotlab", "-pslotlab_bench_password"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: slotlab-cal-redis
+    cpus: 0.5
+    mem_limit: 256m
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - 128mb
+      - --maxmemory-policy
+      - allkeys-lru
+    networks:
+      - cal-bench-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  app1:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: slotlab-cal-bench:local
+    container_name: slotlab-cal-app1
+    cpus: 1.0
+    mem_limit: 1g
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      SLOTLAB_DB_URL: "jdbc:mysql://mysql:3306/slotlab?useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&serverTimezone=UTC"
+      SLOTLAB_DB_USER: slotlab
+      SLOTLAB_DB_PASSWORD: slotlab_bench_password
+      SLOTLAB_HIKARI_MAX_POOL: "${SLOTLAB_CAL_HIKARI_MAX_POOL:-16}"
+      SLOTLAB_BOOKING_LOCK_STRATEGY: "${SLOTLAB_CAL_LOCK_STRATEGY:-V2_CARD_HASHED}"
+      SLOTLAB_AUTH_DEMO_FIXTURE_ENABLED: "true"
+      SLOTLAB_EXPIRY_SCHEDULER_ENABLED: "false"
+      SLOTLAB_REDIS_HOST: redis
+      SLOTLAB_REDIS_PORT: "6379"
+      SLOTLAB_REDIS_TIMEOUT: "${SLOTLAB_CAL_REDIS_TIMEOUT:-300ms}"
+      SLOTLAB_REDIS_CONNECT_TIMEOUT: "${SLOTLAB_CAL_REDIS_CONNECT_TIMEOUT:-300ms}"
+      SLOTLAB_CALENDAR_CACHE_ENABLED: "${SLOTLAB_CAL_CACHE_ENABLED:-false}"
+      SLOTLAB_CALENDAR_CACHE_TTL_MS: "${SLOTLAB_CAL_CACHE_TTL_MS:-10000}"
+      SLOTLAB_CALENDAR_CACHE_JITTER_MS: "${SLOTLAB_CAL_CACHE_JITTER_MS:-2000}"
+      SLOTLAB_CALENDAR_CACHE_MAX_CONCURRENT_DB_LOADS: "${SLOTLAB_CAL_MAX_CONCURRENT_DB_LOADS:-8}"
+      SLOTLAB_CALENDAR_CACHE_FALLBACK_ACQUIRE_TIMEOUT_MS: "${SLOTLAB_CAL_FALLBACK_ACQUIRE_TIMEOUT_MS:-50}"
+      SLOTLAB_CALENDAR_CACHE_FOLLOWER_WAIT_TIMEOUT_MS: "${SLOTLAB_CAL_FOLLOWER_WAIT_TIMEOUT_MS:-1500}"
+      SERVER_TOMCAT_MBEANREGISTRY_ENABLED: "true"
+      TZ: UTC
+    ports:
+      - "127.0.0.1:${SLOTLAB_CAL_APP1_PORT:-18091}:8080"
+    networks:
+      - cal-bench-net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/actuator/health >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  app2:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: slotlab-cal-bench:local
+    container_name: slotlab-cal-app2
+    cpus: 1.0
+    mem_limit: 1g
+    depends_on:
+      mysql:
+        condition: service_healthy
+      app1:
+        condition: service_started
+    environment:
+      SLOTLAB_DB_URL: "jdbc:mysql://mysql:3306/slotlab?useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&serverTimezone=UTC"
+      SLOTLAB_DB_USER: slotlab
+      SLOTLAB_DB_PASSWORD: slotlab_bench_password
+      SLOTLAB_HIKARI_MAX_POOL: "${SLOTLAB_CAL_HIKARI_MAX_POOL:-16}"
+      SLOTLAB_BOOKING_LOCK_STRATEGY: "${SLOTLAB_CAL_LOCK_STRATEGY:-V2_CARD_HASHED}"
+      SLOTLAB_AUTH_DEMO_FIXTURE_ENABLED: "true"
+      SLOTLAB_EXPIRY_SCHEDULER_ENABLED: "false"
+      SLOTLAB_REDIS_HOST: redis
+      SLOTLAB_REDIS_PORT: "6379"
+      SLOTLAB_REDIS_TIMEOUT: "${SLOTLAB_CAL_REDIS_TIMEOUT:-300ms}"
+      SLOTLAB_REDIS_CONNECT_TIMEOUT: "${SLOTLAB_CAL_REDIS_CONNECT_TIMEOUT:-300ms}"
+      SLOTLAB_CALENDAR_CACHE_ENABLED: "${SLOTLAB_CAL_CACHE_ENABLED:-false}"
+      SLOTLAB_CALENDAR_CACHE_TTL_MS: "${SLOTLAB_CAL_CACHE_TTL_MS:-10000}"
+      SLOTLAB_CALENDAR_CACHE_JITTER_MS: "${SLOTLAB_CAL_CACHE_JITTER_MS:-2000}"
+      SLOTLAB_CALENDAR_CACHE_MAX_CONCURRENT_DB_LOADS: "${SLOTLAB_CAL_MAX_CONCURRENT_DB_LOADS:-8}"
+      SLOTLAB_CALENDAR_CACHE_FALLBACK_ACQUIRE_TIMEOUT_MS: "${SLOTLAB_CAL_FALLBACK_ACQUIRE_TIMEOUT_MS:-50}"
+      SLOTLAB_CALENDAR_CACHE_FOLLOWER_WAIT_TIMEOUT_MS: "${SLOTLAB_CAL_FOLLOWER_WAIT_TIMEOUT_MS:-1500}"
+      SERVER_TOMCAT_MBEANREGISTRY_ENABLED: "true"
+      TZ: UTC
+    ports:
+      - "127.0.0.1:${SLOTLAB_CAL_APP2_PORT:-18092}:8080"
+    networks:
+      - cal-bench-net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/actuator/health >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+networks:
+  cal-bench-net:
+    name: slotlab-cal-bench-net
+    driver: bridge

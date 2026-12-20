@@ -177,7 +177,7 @@ class CalendarCacheStaleAndOutageIT extends MySqlIntegrationTestBase {
                             {"poolId":3,"start":"2027-01-06T10:00:00+08:00","minutes":60}
                             """
                     );
-                    long tCommitNanos = System.nanoTime();
+                    long tWriteRespNanos = System.nanoTime();
                     assertThat(writerResp.statusCode()).isEqualTo(201);
                     JsonNode writerJson = objectMapper.readTree(writerResp.body());
                     assertThat(writerJson.path("cardId").asLong()).isEqualTo(31L);
@@ -190,7 +190,7 @@ class CalendarCacheStaleAndOutageIT extends MySqlIntegrationTestBase {
                     // Step 5: Release R so R backfills its stale empty snapshot into Redis (ttl=1500ms, jitter=0ms)
                     allowStaleWrite.countDown();
                     HttpResponse<String> readerResp = readerFuture.get(10, TimeUnit.SECONDS);
-                    long tStaleSetNanos = System.nanoTime();
+                    long tStaleReadRespNanos = System.nanoTime();
                     assertThat(readerResp.statusCode()).isEqualTo(200);
                     assertThat(redisTemplate.hasKey(redisKey))
                             .as("reader R should have backfilled stale snapshot into Redis")
@@ -199,14 +199,18 @@ class CalendarCacheStaleAndOutageIT extends MySqlIntegrationTestBase {
                     // Clear observer before subsequent verification reads
                     SHARED_OBSERVER.set(CalendarLoadObserver.NOOP);
 
-                    // Step 6a: Subsequent calendar read observes stale empty snapshot from Redis cache hit
+                    // Step 6a: Subsequent calendar read observes stale empty snapshot from Redis cache hit (both slot 4 and slot 5 free)
                     double hitBeforeStaleCheck = counterValue(registry, "slotlab.calendar.cache.requests", "outcome", "hit");
                     HttpResponse<String> staleCheckResp = getCalendar(port, 102L, 3L, DEMO_DAY.toString());
                     assertThat(staleCheckResp.statusCode()).isEqualTo(200);
                     assertThat(counterValue(registry, "slotlab.calendar.cache.requests", "outcome", "hit") - hitBeforeStaleCheck)
                             .isEqualTo(1.0);
-                    assertThat(isCard31Slots4And5Occupied(staleCheckResp.body()))
-                            .as("stale backfilled cache should still show card 31 slots 4-5 as free")
+                    boolean[] staleSlots = card31OccupiedSlots(staleCheckResp.body());
+                    assertThat(staleSlots[4])
+                            .as("stale backfilled cache should still show card 31 slot 4 as free")
+                            .isFalse();
+                    assertThat(staleSlots[5])
+                            .as("stale backfilled cache should still show card 31 slot 5 as free")
                             .isFalse();
 
                     // Step 6b: Competing member 102 with different idempotency key tries to book Pool 3 slots 4-5 -> 409 NO_CONTIGUOUS_CARD
@@ -222,40 +226,45 @@ class CalendarCacheStaleAndOutageIT extends MySqlIntegrationTestBase {
                     assertThat(objectMapper.readTree(competingResp.body()).path("code").asText())
                             .isEqualTo("NO_CONTIGUOUS_CARD");
 
-                    // Step 6c: Poll every 50ms until TTL expires and calendar returns fresh MySQL state
+                    // Step 6c: Poll every 50ms until TTL expires and calendar returns fresh MySQL state (both slot 4 and slot 5 occupied)
                     long pollIntervalMs = 50L;
                     long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                    Long tFirstFreshNanos = null;
+                    Long tFirstFreshRespNanos = null;
+                    boolean[] freshSlots = null;
                     while (System.nanoTime() < deadlineNanos) {
                         HttpResponse<String> pollResp = getCalendar(port, 102L, 3L, DEMO_DAY.toString());
                         assertThat(pollResp.statusCode()).isEqualTo(200);
-                        if (isCard31Slots4And5Occupied(pollResp.body())) {
-                            tFirstFreshNanos = System.nanoTime();
+                        boolean[] slots = card31OccupiedSlots(pollResp.body());
+                        if (slots[4] && slots[5]) {
+                            tFirstFreshRespNanos = System.nanoTime();
+                            freshSlots = slots;
                             break;
                         }
                         Thread.sleep(pollIntervalMs);
                     }
-                    assertThat(tFirstFreshNanos)
+                    assertThat(tFirstFreshRespNanos)
                             .as("calendar must recover fresh state once 1500ms TTL expires")
                             .isNotNull();
+                    assertThat(freshSlots[4]).isTrue();
+                    assertThat(freshSlots[5]).isTrue();
 
-                    double commitToStaleSetMs = (tStaleSetNanos - tCommitNanos) / 1_000_000.0;
-                    double staleSetToFirstFreshMs = (tFirstFreshNanos - tStaleSetNanos) / 1_000_000.0;
-                    double commitToFirstFreshMs = (tFirstFreshNanos - tCommitNanos) / 1_000_000.0;
+                    double writeRespToStaleReadRespMs = (tStaleReadRespNanos - tWriteRespNanos) / 1_000_000.0;
+                    double staleReadRespToFirstFreshRespMs = (tFirstFreshRespNanos - tStaleReadRespNanos) / 1_000_000.0;
+                    double writeRespToFirstFreshRespMs = (tFirstFreshRespNanos - tWriteRespNanos) / 1_000_000.0;
 
                     log.info(String.format(
                             Locale.ROOT,
-                            "T14-B stale-backfill intervals (ttl=1500ms, jitter=0ms, pollStep=%dms): "
-                                    + "commit->staleSet=%.2fms, staleSet->firstFresh=%.2fms, commit->firstFresh=%.2fms",
+                            "T14-B stale-backfill HTTP-observed intervals (ttl=1500ms, jitter=0ms, pollStep=%dms; includes HTTP RTT, poll step, and scheduling jitter): "
+                                    + "writeResponse->staleReadResponse=%.2fms, staleReadResponse->firstFreshResponse=%.2fms, writeResponse->firstFreshResponse=%.2fms",
                             pollIntervalMs,
-                            commitToStaleSetMs,
-                            staleSetToFirstFreshMs,
-                            commitToFirstFreshMs
+                            writeRespToStaleReadRespMs,
+                            staleReadRespToFirstFreshRespMs,
+                            writeRespToFirstFreshRespMs
                     ));
 
-                    // Single stale SET TTL is 1500ms; allowing poll step + scheduling slack
-                    assertThat(staleSetToFirstFreshMs).isBetween(1000.0, 3500.0);
-                    assertThat(commitToFirstFreshMs).isGreaterThanOrEqualTo(staleSetToFirstFreshMs);
+                    // Single stale SET TTL is 1500ms; allowing HTTP RTT + poll step + scheduling slack
+                    assertThat(staleReadRespToFirstFreshRespMs).isBetween(1000.0, 3500.0);
+                    assertThat(writeRespToFirstFreshRespMs).isGreaterThanOrEqualTo(staleReadRespToFirstFreshRespMs);
                     assertThat(reconciler.reconcile(SHARED_CLOCK.now()).isClean()).isTrue();
                 } finally {
                     SHARED_OBSERVER.set(CalendarLoadObserver.NOOP);
@@ -482,12 +491,17 @@ class CalendarCacheStaleAndOutageIT extends MySqlIntegrationTestBase {
                 );
     }
 
-    private boolean isCard31Slots4And5Occupied(String jsonBody) throws Exception {
+    private boolean[] card31OccupiedSlots(String jsonBody) throws Exception {
         JsonNode root = objectMapper.readTree(jsonBody);
         for (JsonNode card : root.path("cards")) {
             if (card.path("cardId").asLong() == 31L) {
                 JsonNode occupied = card.path("occupied");
-                return occupied.get(4).asBoolean() && occupied.get(5).asBoolean();
+                assertThat(occupied.size()).isEqualTo(24);
+                boolean[] result = new boolean[24];
+                for (int i = 0; i < 24; i++) {
+                    result[i] = occupied.get(i).asBoolean();
+                }
+                return result;
             }
         }
         throw new AssertionError("Card 31 missing from Pool 3 calendar response: " + jsonBody);

@@ -71,7 +71,7 @@
 | `expireById` / `replayExpireById` 返回 `SKIPPED` / `SKIPPED_BACKOFF` / `NOT_FOUND` | `false` | **否** |
 | 任一写事务发生异常回滚 | —（未提交） | **否** |
 
-- **失败隔离与延迟边界**：同步执行提交后的 `DEL` 若遇 Redis 故障/超时，只记告警日志与 `invalidation{outcome=error}` 计数，**不改变已提交的数据库结果或 HTTP 成功响应**；同步 `DEL` 带来的额外响应延迟受 Redis 超时配置约束，需在断 Redis 测试/实验中实测记录。
+- **失败隔离与延迟边界**：同步执行提交后的 `DEL` 若遇 Redis 故障/超时，只记告警日志与 `invalidation{outcome=error}` 计数，**不改变已提交的数据库结果或 HTTP 成功响应**；`300ms` 是 Redis 客户端命令/建连超时配置而非 HTTP 端到端响应时间的严格上界，故障期间的 HTTP 端到端耗时与相对健康基线的额外延迟需在断 Redis 测试与压测对照中分别实测记录。
 
 ---
 
@@ -106,6 +106,6 @@
 - `slotlab.calendar.read.duration`（Timer，标签 `source=cache_hit|cache_miss|coalesced|degraded_db|direct_db|rejected|not_found|error`；每次进入 `getPoolCalendar` 恰好记录 1 次，与 `requests` 总计数严格守恒）；
 - **统计口径约定**：
   - 热读验证断言 **`slotlab.calendar.db_load` 增量 `== 0`**（允许 `CalendarController` 每次请求校验 `MemberAuthResolver` 查库）；
-  - MySQL `Com_select` 作为数据库整体观测指标（含成员认证与伴随写入），**不等同于日历加载次数**；
-  - 压测三组（直查库基线 `cache.enabled=false`、Redis 热读、断 Redis 降级）保持相同读请求序列、到达率与伴随写入负载；断 Redis 组明确划分故障前/故障中窗口；`200` 成功读延迟与 `503` 拒绝延迟分开统计；冷缓存 miss 在 `T14-A` 单独测量，不与直查库基线混用。
+  - MySQL `Com_select` 作为数据库整体观测指标（含成员认证与伴随写入），**不等同于日历加载次数**；压测报告同时给出**日历回源削减率**（`1 - 热读每请求日历加载次数 / 直查每请求日历加载次数`）与 **MySQL SELECT 削减率**（`1 - 热读每请求 Com_select / 直查每请求 Com_select`）；
+  - 压测三组（直查库基线 `cache.enabled=false`、Redis 热读、断 Redis 降级）保持相同读请求序列、成员、卡池、日期、到达率与伴随写入负载；断 Redis 组明确划分 Redis 正常、故障切换与持续停服窗口；分开统计 `200`、`503`、其他错误、超时与 k6 `dropped_iterations`，并同步采集 Tomcat 忙线程数、Hikari 连接获取耗时与伴随预约写入 P95/P99；冷缓存 miss 在 `T14-A` 单独测量，不与直查库基线混用。
 - **基数红线**：严禁将 `poolId`、`day`、`userId` 放入任何指标标签。
