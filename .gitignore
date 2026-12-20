@@ -12,6 +12,8 @@ Thumbs.db
 .env.local
 *.log
 tmp/
+__pycache__/
+*.pyc
 
 # Keep reports/ structure versionable, ignore temporary raw dumps if marked scratch
 reports/**/scratch/
