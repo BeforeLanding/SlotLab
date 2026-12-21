@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+### M5 - Transactional Outbox Notifications, Lease Fencing & RabbitMQ 4.4.2 Integration (2026-12-21)
+- 新增 Flyway `V003__outbox_notifications.sql`：为 `reservation` 增加 `confirmed_at DATETIME(6) NULL`（保留 M5 前历史 `CONFIRMED` 夹具兼容），创建 `outbox_event`（严格 4 态 `CHECK` 矩阵、`uq_outbox_res_event(reservation_id, event_type)`、`ix_outbox_pending`、`ix_outbox_lease`）、`inbox_processed` 与 `user_notification`；统一全仓库 Java 测试与压测 SQL 清库外键逆序。
+- 在 `BookingService.executeConfirmAttempt`（TX1）仅首次 `HELD → CONFIRMED` 时同事务原子写入 `confirmed_at` 与 `RESERVATION_CONFIRMED` 事件；确认后取消保留原 `confirmed_at` 与原事件；`OutboxPayloadCodec` 启用独立严格 `ObjectReader`（拒绝缺失/null 基本类型字段与非法时段）。
+- 实现 `OutboxRelayWorker` 三段独立事务边界（TX2 `FOR UPDATE SKIP LOCKED` 租约领取与超时接管、事务外预检剩余租约并逐条分发、TX3 基于 `(id, status='CLAIMED', lease_token)` 条件回写与 `5/30/120/600s` 退避及第 5 次 `DEAD` 隔离与人工 `replayDeadEvent`）：移除生产环境 `NOOP` 默认分发防静默丢消息、TX2 保留原始 `String eventType` 逐条隔离未知事件类型、受控错误摘要防敏感令牌泄露，并保留经 MySQL 8.4.13 10 行规模实测验证的 `FORCE INDEX (ix_outbox_lease / ix_outbox_pending)` 索引提示。
+- 实现独立 `REQUIRES_NEW / READ COMMITTED` 消费事务 `NotificationConsumerService`：普通 `INSERT INTO inbox_processed` 优先精确识别主键重复，随后于同事务内联查 `outbox_event` 与 `reservation` 核验 11 项权威业务事实（兼容确认后取消与早于 `SENT` 消费，不一致整事务回滚），生成历史事实表述的站内通知；提供 `GET /v1/notifications?limit=50` 限量查询接口（按成员隔离、`403 MEMBER_DISABLED`）与双向独立对账 `OutboxReconciler`（区分 `local` 与 `rabbitmq` 对账语义）。
+- 接入可选 `spring-boot-starter-amqp` 与社区支持版本 `rabbitmq:4.4.2-alpine` / `rabbitmq:4.4.2-management-alpine`（默认 `slotlab.outbox.transport=local` 且 `management.health.rabbit.enabled=false`、`listener.simple.auto-startup=false` 保持隔离）：`RabbitOutboxDispatcher` 保持 `messageId=eventId` 并按次生成独立 `CorrelationData()`，同时校验 Publisher Confirm ACK 与 `mandatory return`；`RabbitNotificationListener` 严格分离业务消费有界重试与 `basicAck` 传输异常（ACK 失败不重调 `consume()` 也不误调 `basicNack()`），仅在 `basicNack(requeue=false)` 成功后记录 DLQ 指标。
+- 全量实测通过 **113 项 Java 测试**（覆盖 `T01–T16`、双实例崩溃接管 `T15-D/E`、权威事实篡改反例、`RabbitNotificationListenerUnitTest` ACK/NACK 异常测试、真实 `rabbitmq:4.4.2-alpine` 短/长停服与 DLQ `T16-A/B/C`）、**19 项 Python 汇总单测**与 Compose `rabbitmq` profile 校验。
+
 ### M4 - Public Calendar Redis Bitmap Cache & Outage Degradation (2026-12-21)
 - 引入 `spring-boot-starter-data-redis` 并配置独立健康检查隔离（`management.health.redis.enabled=false`）、双超时（`timeout=300ms` / `connect-timeout=300ms`）与默认关闭开关（`slotlab.calendar.cache.enabled=false`），确保无 Redis 环境下 `/actuator/health` 仍返 `200`。
 - 实现 `CalendarBitmapCodec`（24 格位图紧凑 JSON 无损编解码、保留 `snapshotAt`，损坏/错池载荷统一抛 `CalendarCacheDecodeException` 并按 miss 回源覆盖而不额外 `DEL`）、`RedisCalendarCache` 与 `CalendarService` 单实例 Single-Flight 合并及 `Semaphore` 有界回源（信号量仅包裹 MySQL 加载并在 `Redis SET` 前释放；每次 `getPoolCalendar` 严格 1-to-1 记录请求计数与耗时 Timer）。
