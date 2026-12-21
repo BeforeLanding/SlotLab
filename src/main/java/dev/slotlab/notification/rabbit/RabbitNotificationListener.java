@@ -22,9 +22,12 @@ import java.nio.charset.StandardCharsets;
 
 /**
  * Manual-ACK RabbitMQ consumer backed by idempotent NotificationConsumerService.
- * Never performs unbounded basicNack(..., requeue=true) loops:
- * - Unparseable / invalid payloads and authoritative fact mismatches route immediately to DLQ (requeue=false);
- * - Transient runtime errors use bounded retries with backoff, then route to DLQ (requeue=false) on exhaustion.
+ * Strictly separates business consumption retries from AMQP ACK/NACK transport errors:
+ * - Unparseable payloads and authoritative fact mismatches route immediately to DLQ (requeue=false);
+ * - Transient business failures use bounded retries with backoff, then route to DLQ (requeue=false);
+ * - ACK failures after committed consumption NEVER re-invoke consume() or basicNack(); they propagate
+ *   to Spring AMQP connection recovery / broker redelivery (protected by Inbox idempotency).
+ * - DLQ counters are incremented only after basicNack succeeds.
  */
 @Component
 @ConditionalOnProperty(prefix = "slotlab.outbox", name = "transport", havingValue = "rabbitmq")
@@ -38,6 +41,7 @@ public class RabbitNotificationListener {
 
     private final Counter ackedCounter;
     private final Counter ackedDuplicateCounter;
+    private final Counter ackErrorCounter;
     private final Counter retriedCounter;
     private final Counter dlqPoisonCounter;
     private final Counter dlqInvalidFactCounter;
@@ -55,6 +59,7 @@ public class RabbitNotificationListener {
 
         this.ackedCounter = consumeCounter(meterRegistry, "acked");
         this.ackedDuplicateCounter = consumeCounter(meterRegistry, "acked_duplicate");
+        this.ackErrorCounter = consumeCounter(meterRegistry, "ack_error");
         this.retriedCounter = consumeCounter(meterRegistry, "retried");
         this.dlqPoisonCounter = consumeCounter(meterRegistry, "dlq_poison");
         this.dlqInvalidFactCounter = consumeCounter(meterRegistry, "dlq_invalid_fact");
@@ -72,33 +77,30 @@ public class RabbitNotificationListener {
     ) throws IOException {
         OutboxPayload payload;
         try {
-            String body = new String(message.getBody(), StandardCharsets.UTF_8);
+            byte[] rawBody = message.getBody();
+            String body = rawBody == null ? "" : new String(rawBody, StandardCharsets.UTF_8);
             payload = payloadCodec.decode(body);
         } catch (OutboxPayloadCodec.InvalidOutboxPayloadException ex) {
-            dlqPoisonCounter.increment();
             log.warn("notification.rabbit.dlq reason=poison_payload deliveryTag={}", deliveryTag);
             channel.basicNack(deliveryTag, false, false);
+            dlqPoisonCounter.increment();
             return;
         }
 
         int maxRetries = properties.getRabbit().getMaxConsumeRetries();
         long backoffMs = properties.getRabbit().getRetryBackoffMs();
 
+        // Phase 1: Business consumption with bounded retry (strictly isolated from AMQP ACK/NACK)
+        NotificationConsumerService.ConsumeOutcome outcome = null;
         for (int attempt = 0; attempt <= maxRetries; attempt++) {
             try {
-                NotificationConsumerService.ConsumeOutcome outcome = consumerService.consume(payload);
-                channel.basicAck(deliveryTag, false);
-                if (outcome == NotificationConsumerService.ConsumeOutcome.DUPLICATE_IGNORED) {
-                    ackedDuplicateCounter.increment();
-                } else {
-                    ackedCounter.increment();
-                }
-                return;
+                outcome = consumerService.consume(payload);
+                break;
             } catch (InvalidNotificationFactException ex) {
-                dlqInvalidFactCounter.increment();
                 log.warn("notification.rabbit.dlq reason=invalid_fact eventId={} reservationId={}",
                         payload.eventId(), payload.reservationId());
                 channel.basicNack(deliveryTag, false, false);
+                dlqInvalidFactCounter.increment();
                 return;
             } catch (RuntimeException ex) {
                 if (attempt < maxRetries) {
@@ -110,19 +112,35 @@ public class RabbitNotificationListener {
                             Thread.sleep(backoffMs);
                         } catch (InterruptedException ie) {
                             Thread.currentThread().interrupt();
-                            dlqRetriesExhaustedCounter.increment();
                             channel.basicNack(deliveryTag, false, false);
+                            dlqRetriesExhaustedCounter.increment();
                             return;
                         }
                     }
                 } else {
-                    dlqRetriesExhaustedCounter.increment();
                     log.warn("notification.rabbit.dlq reason=retries_exhausted attempts={} eventId={} type={}",
                             attempt + 1, payload.eventId(), ex.getClass().getSimpleName());
                     channel.basicNack(deliveryTag, false, false);
+                    dlqRetriesExhaustedCounter.increment();
                     return;
                 }
             }
+        }
+
+        // Phase 2: Manual ACK after consumption committed (NEVER retry consume() or call basicNack() on ACK failure)
+        try {
+            channel.basicAck(deliveryTag, false);
+        } catch (IOException | RuntimeException ackEx) {
+            ackErrorCounter.increment();
+            log.warn("notification.rabbit.ack_failed eventId={} reservationId={} type={}",
+                    payload.eventId(), payload.reservationId(), ackEx.getClass().getSimpleName());
+            throw ackEx;
+        }
+
+        if (outcome == NotificationConsumerService.ConsumeOutcome.DUPLICATE_IGNORED) {
+            ackedDuplicateCounter.increment();
+        } else {
+            ackedCounter.increment();
         }
     }
 

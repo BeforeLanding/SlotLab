@@ -36,7 +36,7 @@ services:
       retries: 15
 
   rabbitmq:
-    image: rabbitmq:4.0-management-alpine
+    image: rabbitmq:4.4.2-management-alpine
     container_name: slotlab-rabbitmq
     profiles: ["rabbitmq"]
     environment:

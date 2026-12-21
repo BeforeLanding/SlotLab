@@ -75,7 +75,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Import({TestClockConfig.class, RabbitOutboxT16IT.FaultWriterConfig.class})
 class RabbitOutboxT16IT extends MySqlIntegrationTestBase {
 
-    private static final String RABBIT_IMAGE = "rabbitmq:4.0-alpine";
+    private static final String RABBIT_IMAGE = "rabbitmq:4.4.2-alpine";
     private static final MutableTimeProvider OUTAGE_CLOCK = new MutableTimeProvider();
 
     @SuppressWarnings("resource")
@@ -263,8 +263,9 @@ class RabbitOutboxT16IT extends MySqlIntegrationTestBase {
                         && countRows("inbox_processed") == 1
                         && counter(meterRegistry, "slotlab.notification.rabbit.consume", "acked") - ackedBefore >= 1.0);
 
-        assertThat(queueMessageCount(outboxProperties.getRabbit().getQueue())).isZero();
-        assertThat(queueMessageCount(outboxProperties.getRabbit().getDlqQueue())).isZero();
+        // Note: QUEUE_MESSAGE_COUNT reports Ready messages in the queue (not Unacked in-flight deliveries)
+        assertThat(readyQueueMessageCount(outboxProperties.getRabbit().getQueue())).isZero();
+        assertThat(readyQueueMessageCount(outboxProperties.getRabbit().getDlqQueue())).isZero();
         assertThat(outboxReconciler.reconcile(clock.now(), true).isClean()).isTrue();
 
         HttpResponse<String> resp = http.send(
@@ -467,8 +468,8 @@ class RabbitOutboxT16IT extends MySqlIntegrationTestBase {
                 () -> counter(meterRegistry, "slotlab.notification.rabbit.consume", "acked_duplicate") - dupAckBefore >= 1.0);
         assertThat(countRows("inbox_processed")).isEqualTo(1);
         assertThat(countRows("user_notification")).isEqualTo(1);
-        assertThat(queueMessageCount(mainQueue)).isZero();
-        assertThat(queueMessageCount(dlqQueue)).isZero();
+        assertThat(readyQueueMessageCount(mainQueue)).isZero();
+        assertThat(readyQueueMessageCount(dlqQueue)).isZero();
 
         // --- Subcase 2: Malformed poison JSON -> immediately basicNack(requeue=false) into DLQ ---
         double poisonDlqBefore = counter(meterRegistry, "slotlab.notification.rabbit.consume", "dlq_poison");
@@ -476,11 +477,11 @@ class RabbitOutboxT16IT extends MySqlIntegrationTestBase {
 
         awaitCondition("poison JSON routed to DLQ",
                 () -> counter(meterRegistry, "slotlab.notification.rabbit.consume", "dlq_poison") - poisonDlqBefore >= 1.0
-                        && queueMessageCount(dlqQueue) >= 1);
+                        && readyQueueMessageCount(dlqQueue) >= 1);
         Message poisonInDlq = rabbitTemplate.receive(dlqQueue, 5000L);
         assertThat(poisonInDlq).isNotNull();
         assertThat(new String(poisonInDlq.getBody(), StandardCharsets.UTF_8)).isEqualTo("{not-valid-json");
-        assertThat(queueMessageCount(mainQueue)).isZero();
+        assertThat(readyQueueMessageCount(mainQueue)).isZero();
 
         // --- Subcase 3: Syntactically valid JSON with forged eventId -> InvalidNotificationFactException -> DLQ ---
         double factDlqBefore = counter(meterRegistry, "slotlab.notification.rabbit.consume", "dlq_invalid_fact");
@@ -501,7 +502,7 @@ class RabbitOutboxT16IT extends MySqlIntegrationTestBase {
 
         awaitCondition("forged event routed to DLQ",
                 () -> counter(meterRegistry, "slotlab.notification.rabbit.consume", "dlq_invalid_fact") - factDlqBefore >= 1.0
-                        && queueMessageCount(dlqQueue) >= 1);
+                        && readyQueueMessageCount(dlqQueue) >= 1);
         Message forgedInDlq = rabbitTemplate.receive(dlqQueue, 5000L);
         assertThat(forgedInDlq).isNotNull();
         assertThat(new String(forgedInDlq.getBody(), StandardCharsets.UTF_8)).contains(forgedPayload.eventId());
@@ -526,10 +527,10 @@ class RabbitOutboxT16IT extends MySqlIntegrationTestBase {
 
         awaitCondition("transient failure exhausted bounded retries and routed to DLQ",
                 () -> counter(meterRegistry, "slotlab.notification.rabbit.consume", "dlq_retries_exhausted") - exhaustedBefore >= 1.0
-                        && queueMessageCount(dlqQueue) >= 1);
+                        && readyQueueMessageCount(dlqQueue) >= 1);
         assertThat(counter(meterRegistry, "slotlab.notification.rabbit.consume", "retried") - retryBefore).isEqualTo(3.0);
         assertThat(faultWriter.insertAttempts()).isEqualTo(4); // 1 initial + 3 bounded retries
-        assertThat(queueMessageCount(mainQueue)).isZero();
+        assertThat(readyQueueMessageCount(mainQueue)).isZero();
         assertThat(countRows("inbox_processed")).isEqualTo(1);
         assertThat(countRows("user_notification")).isEqualTo(1);
 
@@ -545,13 +546,21 @@ class RabbitOutboxT16IT extends MySqlIntegrationTestBase {
                 .build();
     }
 
-    private int queueMessageCount(String queueName) {
+    /**
+     * Returns the broker-reported Ready message count (QUEUE_MESSAGE_COUNT) for an existing queue.
+     * Fails loudly if the queue does not exist or the metric field is absent (never misreports 0).
+     * Note: QUEUE_MESSAGE_COUNT measures Ready messages only, not Unacked in-flight deliveries.
+     */
+    private int readyQueueMessageCount(String queueName) {
         Properties props = amqpAdmin.getQueueProperties(queueName);
-        if (props == null) {
-            return 0;
-        }
+        assertThat(props)
+                .as("Queue %s must exist on RabbitMQ broker", queueName)
+                .isNotNull();
         Object count = props.get("QUEUE_MESSAGE_COUNT");
-        return count instanceof Number n ? n.intValue() : 0;
+        assertThat(count)
+                .as("QUEUE_MESSAGE_COUNT must be present for queue %s", queueName)
+                .isInstanceOf(Number.class);
+        return ((Number) count).intValue();
     }
 
     private int countRows(String table) {

@@ -79,15 +79,15 @@
 
 ## Task Group 4（第二阶段，审批后启动）：RabbitMQ 实接（Confirm / Mandatory / 手动 ACK / 有界重试与 DLQ）与 `T16`
 
-**目标**：在不修改核心 Outbox 状态机与消费幂等逻辑的前提下，通过 `slotlab.outbox.transport=rabbitmq` 接入受社区支持的稳定 RabbitMQ 版本（如固定 `rabbitmq:4.0-alpine` / `4.0-management-alpine`），验证端到端 Broker 可靠性与故障恢复。
+**目标**：在不修改核心 Outbox 状态机与消费幂等逻辑的前提下，通过 `slotlab.outbox.transport=rabbitmq` 接入受社区支持的稳定 RabbitMQ 版本（固定 `rabbitmq:4.4.2-alpine` / `rabbitmq:4.4.2-management-alpine`），验证端到端 Broker 可靠性与故障恢复。
 
 - **交付内容**：
-  1. **依赖与隔离配置**：`pom.xml` 新增 `spring-boot-starter-amqp`；`application.yml` 配置 `management.health.rabbit.enabled: false`、`slotlab.outbox.rabbit-batch-size: 5` 与 RabbitMQ confirm/returns/manual-ack 参数；`docker-compose.yml` 新增可选 `rabbitmq:4.0-management-alpine`（`profiles: ["rabbitmq"]`，绑定 `127.0.0.1`）。
+  1. **依赖与隔离配置**：`pom.xml` 新增 `spring-boot-starter-amqp`；`application.yml` 配置 `management.health.rabbit.enabled: false`、`slotlab.outbox.rabbit-batch-size: 5` 与 RabbitMQ confirm/returns/manual-ack 参数；`docker-compose.yml` 新增可选 `rabbitmq:4.4.2-management-alpine`（`profiles: ["rabbitmq"]`，绑定 `127.0.0.1`）。
   2. **RabbitMQ 拓扑与分发/消费实现**：
      - `RabbitTopologyConfig`（`transport=rabbitmq` 激活）：声明 durable `slotlab.events`、`slotlab.notifications.q`、`slotlab.dlx`、`slotlab.notifications.dlq`；
-     - `RabbitOutboxDispatcher`（correlated confirm + `mandatory=true` return + 有界等待，ACK 且无退回才判 `SENT`）；
-     - `RabbitNotificationListener`（`acknowledge-mode=manual`、禁止无限 `requeue=true`、有界重试 + 退避、超限或毒丸 `basicNack(requeue=false)` 进 DLQ）。
-  3. **真实 `rabbitmq:4.0-alpine` Testcontainers 集成验证（`RabbitOutboxT16IT`）**：
+     - `RabbitOutboxDispatcher`（correlated confirm + `mandatory=true` return + 每次发布独立 `CorrelationData()` + 有界等待，ACK 且无退回才判 `SENT`）；
+     - `RabbitNotificationListener`（`acknowledge-mode=manual`、严格分离业务消费重试与 ACK 异常、禁止无限 `requeue=true`、有界重试 + 退避、超限或毒丸 `basicNack(requeue=false)` 进 DLQ 且仅在 NACK 成功后计 DLQ 指标）。
+  3. **真实 `rabbitmq:4.4.2-alpine` Testcontainers 集成验证（`RabbitOutboxT16IT`）**：
      - 验证 `HEALTH-NO-RABBIT`、正常 Confirm + 手动 ACK 投递、`mandatory return` 退避、短时停服自动追平与长时停服进 `DEAD` 后人工重放、重复投递 0 重复通知及毒丸入 DLQ。
   4. 同步更新 `specs/roadmap.md`（M5 → `done`）、`CHANGELOG.md`、`README.md` 后合并推送 `main`。
 - **提交边界**：`feat(m5): integrate RabbitMQ publisher confirm, mandatory return, manual ack, and T16 verification`

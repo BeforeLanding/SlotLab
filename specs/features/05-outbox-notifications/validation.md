@@ -30,7 +30,7 @@
 | 编号 | 对应场景与输入 | 必须观察到的可验证结果 |
 | :--- | :--- | :--- |
 | **HEALTH-NO-RABBIT** | 引入 `spring-boot-starter-amqp` 且 `slotlab.outbox.transport=local`、未启动 RabbitMQ 容器时访问 `/actuator/health` | 返回 HTTP `200`（`management.health.rabbit.enabled=false` 生效，M1–M4 测试与压测全绿） |
-| **T16-A** | 真实受支持稳定版本 RabbitMQ（如 `rabbitmq:4.0-alpine`）Testcontainers，开启 `transport=rabbitmq`：预约确认 → Outbox 经 Publisher Confirm 发布 → 消费者手动 ACK 落库 | `outbox_event` 转为 `SENT`（Broker Confirm 完成），消费者落库 `inbox_processed` 与 `user_notification` 各 1 条并 `basicAck`，队列消息数为 `0` |
+| **T16-A** | 真实受支持稳定版本 RabbitMQ（`rabbitmq:4.4.2-alpine`）Testcontainers，开启 `transport=rabbitmq`：预约确认 → Outbox 经 Publisher Confirm 发布 → 消费者手动 ACK 落库 | `outbox_event` 转为 `SENT`（Broker Confirm 完成），消费者落库 `inbox_processed` 与 `user_notification` 各 1 条并 `basicAck`，队列 Ready 消息数为 `0` |
 | **T16-B** | 不可路由 routing key 触发 `mandatory return` + 短时停服自动追平 + 长期停服耗尽 5 次预算进 `DEAD` 后人工重放 | `mandatory return` 判定发布失败并走 TX3 退避（不误标 `SENT`）；短时停服在 Broker 恢复后自动追平至 `SENT`；长期停服耗尽 5 次进入 `DEAD`，恢复后经 `replayDeadEvent` 重放成功 |
 | **T16-C** | 消费端重复投递（同 `event_id` 投递 2 次）与毒丸/超限有界重试进入 DLQ | 重复消息经普通 `INSERT inbox_processed` 去重后 `basicAck`，`user_notification` 精确 1 条；不可解析毒丸或超重试上限消息 `basicNack(requeue=false)` 进入 `slotlab.notifications.dlq`，无无限 `requeue=true` 循环 |
 

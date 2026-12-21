@@ -87,7 +87,8 @@ public class RabbitOutboxDispatcher implements OutboxDispatcher {
                 .setHeader("x-reservation-id", payload.reservationId())
                 .build();
 
-        CorrelationData correlationData = new CorrelationData(payload.eventId());
+        // Unique per-publish correlation ID for Confirm/Return matching (messageId remains eventId for Inbox idempotency)
+        CorrelationData correlationData = new CorrelationData();
         try {
             rabbitTemplate.send(exchange, routingKey, message, correlationData);
             CorrelationData.Confirm confirm = correlationData.getFuture()

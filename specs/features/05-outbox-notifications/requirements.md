@@ -13,7 +13,7 @@
    - 正常路径与故障恢复路径下，允许同一事件被多次投递（例如消费已提交但生产端回写前崩溃、或旧 Worker 延迟恢复），但同一 `event_id` 对同一消费者组最终最多产生 **1 条** 站内通知。
 2. **两阶段传输解耦（先本地闭环，后接 RabbitMQ）**：
    - **第一阶段（Task Group 1–3，默认传输 `slotlab.outbox.transport=local`）**：完成数据库迁移（含 `reservation.confirmed_at` 确认历史）、确认事务原子写 Outbox、基于 `FOR UPDATE SKIP LOCKED` 与 `lease_token` 的租约领取/接管/退避隔离、本地直连分发器、独立事务幂等 `inbox_processed` + `user_notification`、`GET /v1/notifications` 查询接口、独立双向对账 `OutboxReconciler` 与全部 `T15-A ~ T15-F` 故障验证；**前三组不引入任何 RabbitMQ 依赖**。
-   - **第二阶段（Task Group 4，可选开启 `slotlab.outbox.transport=rabbitmq`）**：在既有 `OutboxDispatcher` 接口之上接入 `spring-boot-starter-amqp` 与仍受社区支持的 RabbitMQ 稳定版本（如固定 `rabbitmq:4.0-alpine` / `4.0-management-alpine`，不选用已 EOL 的 3.13），配置 `management.health.rabbit.enabled=false` 以防破坏无 RabbitMQ 的 M1–M4 测试与压测，并通过 `T16` 验证。
+   - **第二阶段（Task Group 4，可选开启 `slotlab.outbox.transport=rabbitmq`）**：在既有 `OutboxDispatcher` 接口之上接入 `spring-boot-starter-amqp` 与仍受社区支持的 RabbitMQ 稳定版本（固定 `rabbitmq:4.4.2-alpine` / `rabbitmq:4.4.2-management-alpine`，不选用已 EOL 的 3.13 或 4.0），配置 `management.health.rabbit.enabled=false` 以防破坏无 RabbitMQ 的 M1–M4 测试与压测，并通过 `T16` 验证。
 3. **默认开关与向后兼容**：
    - `slotlab.outbox.scheduler-enabled` 默认 `false`（避免干扰 M1–M4 测试与 M3/M4 压测），业务测试通过显式调用 `OutboxRelayWorker.runOneRound()` 或测试配置开启调度器验证；
    - **预约确认 HTTP 合同保持不变**（`POST /v1/reservations/{id}/confirm` 的状态码、响应体与错误码均不改变）；
@@ -202,7 +202,7 @@ TX3  [OutboxRelayWorker]       严格基于 (id, status='CLAIMED', lease_token) 
 
 仅在 Group 1–3 全量验收通过后启动，通过 `slotlab.outbox.transport=rabbitmq` 切换：
 - 引入 `spring-boot-starter-amqp`，在 `application.yml` 显式配置 `management.health.rabbit.enabled: false`、默认 `slotlab.outbox.transport: local` 与 RabbitMQ 专用 `slotlab.outbox.rabbit-batch-size: 5`；
-- 镜像选型：选用仍受社区支持的稳定 RabbitMQ 镜像（如固定 `rabbitmq:4.0-alpine` / `4.0-management-alpine`，不使用已 EOL 的 3.13）；
+- 镜像选型：选用仍受社区支持的稳定 RabbitMQ 镜像（固定 `rabbitmq:4.4.2-alpine` / `rabbitmq:4.4.2-management-alpine`，不使用已 EOL 的 3.13 或 4.0）；
 - 拓扑：`slotlab.events`（Direct Exchange，durable）→ routing key `reservation.confirmed` → `slotlab.notifications.q`（durable，绑定 `x-dead-letter-exchange=slotlab.dlx` 与 `slotlab.notifications.dlq`）；
 - **生产端可靠发布（`RabbitOutboxDispatcher`）**：
   - 开启 `publisher-confirm-type: correlated`、`publisher-returns: true`、`template.mandatory: true`；
