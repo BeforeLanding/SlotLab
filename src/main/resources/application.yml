@@ -55,6 +55,13 @@ slotlab:
     scheduler-enabled: true
     poll-interval-ms: 5000
     page-size: 100
+  outbox:
+    scheduler-enabled: false
+    transport: local
+    poll-interval-ms: 1000
+    batch-size: 20
+    rabbit-batch-size: 5
+    lease-duration-ms: 30000
 
 logging:
   pattern:

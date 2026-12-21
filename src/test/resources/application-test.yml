@@ -3,3 +3,5 @@ slotlab:
     demo-fixture-enabled: true
   expiry:
     scheduler-enabled: false
+  outbox:
+    scheduler-enabled: false
