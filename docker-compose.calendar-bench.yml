@@ -1,7 +1,8 @@
 # Fixed-quota dual-instance + Redis benchmark topology for SlotLab M4 calendar cache experiments.
-# Does NOT touch M3's docker-compose.bench.yml.
-# Build JAR first: mvn -o package -DskipTests
+# Does NOT touch M3's docker-compose.bench.yml or dev docker-compose.yml (isolated Compose project name).
 # App ports are strictly bound to 127.0.0.1; MySQL and Redis publish NO host ports.
+
+name: slotlab-cal-bench
 
 services:
   mysql:

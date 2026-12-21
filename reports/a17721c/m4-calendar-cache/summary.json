@@ -153,6 +153,8 @@
     "started_utc": "2026-12-20T13:34:01Z"
   },
   "all_valid": true,
+  "completeness_ok": true,
+  "completeness_errors": [],
   "primary_parity_ok": true,
   "parity_errors": [],
   "groups": {
@@ -481,6 +483,7 @@
       "runtime": {
         "present": true,
         "samples_total": 54,
+        "valid_samples": 54,
         "scrape_errors": 0,
         "tomcat_max_per_instance": 200.0,
         "tomcat_busy_app1_max": 2.0,
@@ -593,6 +596,7 @@
       "runtime": {
         "present": true,
         "samples_total": 52,
+        "valid_samples": 52,
         "scrape_errors": 0,
         "tomcat_max_per_instance": 200.0,
         "tomcat_busy_app1_max": 2.0,
@@ -705,6 +709,7 @@
       "runtime": {
         "present": true,
         "samples_total": 25,
+        "valid_samples": 25,
         "scrape_errors": 0,
         "tomcat_max_per_instance": 200.0,
         "tomcat_busy_app1_max": 2.0,
@@ -823,6 +828,7 @@
       "runtime": {
         "present": true,
         "samples_total": 26,
+        "valid_samples": 26,
         "scrape_errors": 0,
         "tomcat_max_per_instance": 200.0,
         "tomcat_busy_app1_max": 22.0,
@@ -935,6 +941,7 @@
       "runtime": {
         "present": true,
         "samples_total": 54,
+        "valid_samples": 54,
         "scrape_errors": 0,
         "tomcat_max_per_instance": 200.0,
         "tomcat_busy_app1_max": 22.0,
@@ -1047,6 +1054,7 @@
       "runtime": {
         "present": true,
         "samples_total": 54,
+        "valid_samples": 54,
         "scrape_errors": 0,
         "tomcat_max_per_instance": 200.0,
         "tomcat_busy_app1_max": 3.0,
@@ -1159,6 +1167,7 @@
       "runtime": {
         "present": true,
         "samples_total": 54,
+        "valid_samples": 54,
         "scrape_errors": 0,
         "tomcat_max_per_instance": 200.0,
         "tomcat_busy_app1_max": 3.0,
@@ -1271,6 +1280,7 @@
       "runtime": {
         "present": true,
         "samples_total": 25,
+        "valid_samples": 25,
         "scrape_errors": 0,
         "tomcat_max_per_instance": 200.0,
         "tomcat_busy_app1_max": 1.0,
@@ -1389,6 +1399,7 @@
       "runtime": {
         "present": true,
         "samples_total": 26,
+        "valid_samples": 26,
         "scrape_errors": 0,
         "tomcat_max_per_instance": 200.0,
         "tomcat_busy_app1_max": 22.0,
@@ -1501,6 +1512,7 @@
       "runtime": {
         "present": true,
         "samples_total": 55,
+        "valid_samples": 55,
         "scrape_errors": 0,
         "tomcat_max_per_instance": 200.0,
         "tomcat_busy_app1_max": 22.0,
@@ -1613,6 +1625,7 @@
       "runtime": {
         "present": true,
         "samples_total": 52,
+        "valid_samples": 52,
         "scrape_errors": 0,
         "tomcat_max_per_instance": 200.0,
         "tomcat_busy_app1_max": 2.0,
@@ -1725,6 +1738,7 @@
       "runtime": {
         "present": true,
         "samples_total": 51,
+        "valid_samples": 51,
         "scrape_errors": 0,
         "tomcat_max_per_instance": 200.0,
         "tomcat_busy_app1_max": 2.0,
@@ -1837,6 +1851,7 @@
       "runtime": {
         "present": true,
         "samples_total": 24,
+        "valid_samples": 24,
         "scrape_errors": 0,
         "tomcat_max_per_instance": 200.0,
         "tomcat_busy_app1_max": 2.0,
@@ -1955,6 +1970,7 @@
       "runtime": {
         "present": true,
         "samples_total": 25,
+        "valid_samples": 25,
         "scrape_errors": 0,
         "tomcat_max_per_instance": 200.0,
         "tomcat_busy_app1_max": 21.0,
@@ -2067,6 +2083,7 @@
       "runtime": {
         "present": true,
         "samples_total": 53,
+        "valid_samples": 53,
         "scrape_errors": 0,
         "tomcat_max_per_instance": 200.0,
         "tomcat_busy_app1_max": 22.0,

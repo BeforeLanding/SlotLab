@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for summarize-calendar-bench.py."""
+"""Unit tests for summarize-calendar-bench.py (including negative fault-injection cases)."""
 
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ def write_window(
 ) -> Path:
     wdir = run_dir / "raw" / group / f"round-{round_no}"
     wdir.mkdir(parents=True, exist_ok=True)
+    read_total = read_200 + read_503
     k6 = {
         "slotlab_meta": {
             "scenario": "calendar-read",
@@ -88,11 +89,30 @@ def write_window(
         },
     }
     (wdir / "k6-summary.json").write_text(json.dumps(k6), encoding="utf-8")
-    (wdir / "mysql-before.json").write_text(json.dumps({"Com_select": 100, "Questions": 200}), encoding="utf-8")
-    (wdir / "mysql-after.json").write_text(json.dumps({"Com_select": 100 + com_select, "Questions": 200 + com_select}), encoding="utf-8")
+    (wdir / "mysql-before.json").write_text(
+        json.dumps({
+            "Com_select": 100,
+            "Questions": 200,
+            "reservation_total": 9,
+            "reservation_cancelled": 0,
+            "slot_claim_total": 18,
+        }),
+        encoding="utf-8",
+    )
+    (wdir / "mysql-after.json").write_text(
+        json.dumps({
+            "Com_select": 100 + com_select,
+            "Questions": 200 + com_select,
+            "reservation_total": 9 + hold_201,
+            "reservation_cancelled": cancel_200,
+            "slot_claim_total": 18,
+        }),
+        encoding="utf-8",
+    )
 
     prom_before = (
         'slotlab_calendar_db_load_duration_seconds_count{outcome="ok"} 0\n'
+        'slotlab_calendar_read_duration_seconds_count{source="cache_hit"} 0\n'
         'slotlab_calendar_cache_requests_total{outcome="hit"} 0\n'
         'slotlab_calendar_cache_requests_total{outcome="bypass"} 0\n'
         "hikaricp_connections_acquire_seconds_count 0\n"
@@ -101,8 +121,9 @@ def write_window(
     )
     prom_after_half = (
         f'slotlab_calendar_db_load_duration_seconds_count{{outcome="ok"}} {db_loads / 2}\n'
+        f'slotlab_calendar_read_duration_seconds_count{{source="cache_hit"}} {read_total / 2}\n'
         f'slotlab_calendar_cache_requests_total{{outcome="hit"}} {cache_hit / 2}\n'
-        f'slotlab_calendar_cache_requests_total{{outcome="bypass"}} {(read_200 - cache_hit) / 2}\n'
+        f'slotlab_calendar_cache_requests_total{{outcome="bypass"}} {(read_total - cache_hit) / 2}\n'
         "hikaricp_connections_acquire_seconds_count 100\n"
         "hikaricp_connections_acquire_seconds_sum 0.05\n"
         "hikaricp_connections_acquire_seconds_max 0.002\n"
@@ -118,6 +139,18 @@ def write_window(
         "app2": {"ok": True, "tomcat_busy": tomcat_busy, "tomcat_max": 200, "hikari_active": 2, "hikari_pending": 0},
     }
     (wdir / "runtime-samples.jsonl").write_text(json.dumps(sample) + "\n", encoding="utf-8")
+
+    if group == "outage-switch":
+        (wdir / "outage-event.json").write_text(
+            json.dumps({
+                "action": "docker stop slotlab-cal-redis",
+                "delay_seconds": 5,
+                "stop_started_utc": "2027-01-06T01:00:05.000Z",
+                "stop_completed_utc": "2027-01-06T01:00:05.250Z",
+                "exit_code": 0,
+            }),
+            encoding="utf-8",
+        )
 
     if reconcile_required:
         (wdir / "reconcile-java.json").write_text(json.dumps({"clean": reconcile_clean}), encoding="utf-8")
@@ -177,27 +210,95 @@ class SummarizeCalendarBenchTest(unittest.TestCase):
             build_valid_run(run_dir)
             summary = MOD.summarize_run(run_dir)
             self.assertTrue(summary["all_valid"])
+            self.assertTrue(summary["completeness_ok"])
             self.assertTrue(summary["primary_parity_ok"])
 
-            # db_load reduction: 1 - (0.05 / 1.0) = 0.95
             self.assertAlmostEqual(summary["comparisons"]["calendar_db_load_reduction_rate"], 0.95, places=6)
-            # Com_select reduction: 1 - (1.5 / 3.0) = 0.50
             self.assertAlmostEqual(summary["comparisons"]["mysql_com_select_reduction_rate"], 0.50, places=6)
-            # Extra outage latency vs hot-cache: 320 - 4 = 316ms read P95; 330 - 15 = 315ms hold P95
             self.assertAlmostEqual(summary["comparisons"]["outage_extra_read_200_p95_vs_hot_ms"], 316.0, places=4)
             self.assertAlmostEqual(summary["comparisons"]["outage_extra_hold_201_p95_vs_hot_ms"], 315.0, places=4)
-            # Sample < 100 (hold_201=50, read_503=20) must suppress P99
             self.assertIsNone(summary["groups"]["hot-cache"]["write_hold_201_p99_med"])
             self.assertIsNone(summary["groups"]["outage-sustained"]["read_503_p99_med"])
-            # Sample >= 100 (read_200=1000) keeps P99
             self.assertIsNotNone(summary["groups"]["hot-cache"]["read_200_p99_med"])
             self.assertTrue((run_dir / "summary.md").is_file())
 
-    def test_missing_evidence_file_marks_run_invalid(self) -> None:
+    def test_missing_outage_event_invalidates_run(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = Path(tmp)
             build_valid_run(run_dir)
-            (run_dir / "raw" / "hot-cache" / "round-1" / "prom-app1-after.txt").unlink()
+            (run_dir / "raw" / "outage-switch" / "round-1" / "outage-event.json").unlink()
+            summary = MOD.summarize_run(run_dir)
+            self.assertFalse(summary["all_valid"])
+
+    def test_nonzero_redis_stop_exit_code_invalidates_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            build_valid_run(run_dir)
+            ev_path = run_dir / "raw" / "outage-switch" / "round-1" / "outage-event.json"
+            ev = json.loads(ev_path.read_text(encoding="utf-8"))
+            ev["exit_code"] = 1
+            ev_path.write_text(json.dumps(ev), encoding="utf-8")
+            summary = MOD.summarize_run(run_dir)
+            self.assertFalse(summary["all_valid"])
+
+    def test_empty_prometheus_snapshot_invalidates_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            build_valid_run(run_dir)
+            (run_dir / "raw" / "hot-cache" / "round-1" / "prom-app1-after.txt").write_text("", encoding="utf-8")
+            summary = MOD.summarize_run(run_dir)
+            self.assertFalse(summary["all_valid"])
+
+    def test_all_failed_runtime_samples_invalidates_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            build_valid_run(run_dir)
+            bad = {"ts": "2027-01-06T01:00:00Z", "app1": {"ok": False, "error": "timeout"}, "app2": {"ok": False, "error": "timeout"}}
+            (run_dir / "raw" / "outage-sustained" / "round-1" / "runtime-samples.jsonl").write_text(
+                json.dumps(bad) + "\n", encoding="utf-8"
+            )
+            summary = MOD.summarize_run(run_dir)
+            self.assertFalse(summary["all_valid"])
+
+    def test_empty_mysql_after_json_invalidates_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            build_valid_run(run_dir)
+            (run_dir / "raw" / "direct-db" / "round-1" / "mysql-after.json").write_text("{}", encoding="utf-8")
+            summary = MOD.summarize_run(run_dir)
+            self.assertFalse(summary["all_valid"])
+
+    def test_k6_metadata_only_without_metrics_invalidates_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            build_valid_run(run_dir)
+            k6_path = run_dir / "raw" / "hot-cache" / "round-1" / "k6-summary.json"
+            k6 = json.loads(k6_path.read_text(encoding="utf-8"))
+            k6["metrics"] = {}
+            k6_path.write_text(json.dumps(k6), encoding="utf-8")
+            summary = MOD.summarize_run(run_dir)
+            self.assertFalse(summary["all_valid"])
+
+    def test_manifest_missing_outage_pre_window_invalidates_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            build_valid_run(run_dir)
+            m_path = run_dir / "manifest.json"
+            m = json.loads(m_path.read_text(encoding="utf-8"))
+            m["expected_windows"] = [w for w in m["expected_windows"] if w["group"] != "outage-pre"]
+            m_path.write_text(json.dumps(m), encoding="utf-8")
+            summary = MOD.summarize_run(run_dir)
+            self.assertFalse(summary["completeness_ok"])
+            self.assertFalse(summary["all_valid"])
+
+    def test_request_conservation_and_db_write_delta_mismatch_invalidate_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            build_valid_run(run_dir)
+            ma_path = run_dir / "raw" / "direct-db" / "round-1" / "mysql-after.json"
+            ma = json.loads(ma_path.read_text(encoding="utf-8"))
+            ma["reservation_total"] += 1
+            ma_path.write_text(json.dumps(ma), encoding="utf-8")
             summary = MOD.summarize_run(run_dir)
             self.assertFalse(summary["all_valid"])
 

@@ -156,14 +156,15 @@ def parse_reconcile_sql(path: Path) -> tuple[bool, dict[str, Any] | None, str | 
 
 def parse_runtime_samples(path: Path) -> dict[str, Any]:
     if not path.is_file():
-        return {"present": False, "samples_total": 0, "scrape_errors": 0}
+        return {"present": False, "samples_total": 0, "valid_samples": 0, "scrape_errors": 0}
     busy_app1: list[float] = []
     busy_app2: list[float] = []
     busy_sum: list[float] = []
-    hikari_active_max = 0.0
-    hikari_pending_max = 0.0
+    hikari_active_vals: list[float] = []
+    hikari_pending_vals: list[float] = []
     tomcat_max_cfg = None
     total = 0
+    valid = 0
     errors = 0
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
@@ -177,22 +178,27 @@ def parse_runtime_samples(path: Path) -> dict[str, Any]:
             continue
         a1 = rec.get("app1", {})
         a2 = rec.get("app2", {})
-        if not a1.get("ok") or not a2.get("ok"):
+        if not isinstance(a1, dict) or not isinstance(a2, dict) or not a1.get("ok") or not a2.get("ok"):
             errors += 1
             continue
         b1 = a1.get("tomcat_busy")
         b2 = a2.get("tomcat_busy")
-        if b1 is not None and b2 is not None:
-            busy_app1.append(float(b1))
-            busy_app2.append(float(b2))
-            busy_sum.append(float(b1) + float(b2))
+        ha1 = a1.get("hikari_active")
+        ha2 = a2.get("hikari_active")
+        hp1 = a1.get("hikari_pending")
+        hp2 = a2.get("hikari_pending")
+        if any(v is None for v in (b1, b2, ha1, ha2, hp1, hp2)):
+            errors += 1
+            continue
+        valid += 1
+        busy_app1.append(float(b1))
+        busy_app2.append(float(b2))
+        busy_sum.append(float(b1) + float(b2))
+        hikari_active_vals.extend([float(ha1), float(ha2)])
+        hikari_pending_vals.extend([float(hp1), float(hp2)])
         for inst in (a1, a2):
             if inst.get("tomcat_max") is not None:
                 tomcat_max_cfg = float(inst["tomcat_max"])
-            if inst.get("hikari_active") is not None:
-                hikari_active_max = max(hikari_active_max, float(inst["hikari_active"]))
-            if inst.get("hikari_pending") is not None:
-                hikari_pending_max = max(hikari_pending_max, float(inst["hikari_pending"]))
 
     def p95(xs: list[float]) -> float | None:
         if not xs:
@@ -204,15 +210,37 @@ def parse_runtime_samples(path: Path) -> dict[str, Any]:
     return {
         "present": True,
         "samples_total": total,
+        "valid_samples": valid,
         "scrape_errors": errors,
         "tomcat_max_per_instance": tomcat_max_cfg,
         "tomcat_busy_app1_max": max(busy_app1) if busy_app1 else None,
         "tomcat_busy_app2_max": max(busy_app2) if busy_app2 else None,
         "tomcat_busy_total_max": max(busy_sum) if busy_sum else None,
         "tomcat_busy_total_p95": p95(busy_sum),
-        "hikari_active_per_instance_max": hikari_active_max if total > errors else None,
-        "hikari_pending_per_instance_max": hikari_pending_max if total > errors else None,
+        "hikari_active_per_instance_max": max(hikari_active_vals) if hikari_active_vals else None,
+        "hikari_pending_per_instance_max": max(hikari_pending_vals) if hikari_pending_vals else None,
     }
+
+
+def has_metric(samples: list[tuple[str, dict[str, str], float]], name: str) -> bool:
+    return any(s_name == name for s_name, _, _ in samples)
+
+
+def validate_mysql_snapshot(data: Any, label: str) -> list[str]:
+    errs: list[str] = []
+    if not isinstance(data, dict):
+        return [f"{label} is not a JSON object"]
+    required_int_fields = (
+        "Com_select",
+        "Questions",
+        "reservation_total",
+        "reservation_cancelled",
+        "slot_claim_total",
+    )
+    for field in required_int_fields:
+        if field not in data or isinstance(data[field], bool) or not isinstance(data[field], (int, float)):
+            errs.append(f"{label} missing numeric field {field}")
+    return errs
 
 
 def summarize_window(run_dir: Path, spec: dict[str, Any]) -> dict[str, Any]:
@@ -232,6 +260,9 @@ def summarize_window(run_dir: Path, spec: dict[str, Any]) -> dict[str, Any]:
         "prom-app2-after.txt",
         "runtime-samples.jsonl",
     ]
+    if group == "outage-switch":
+        required_files.append("outage-event.json")
+
     for fname in required_files:
         if not (wdir / fname).is_file():
             issues.append(f"missing {fname}")
@@ -244,25 +275,71 @@ def summarize_window(run_dir: Path, spec: dict[str, Any]) -> dict[str, Any]:
             "issues": issues,
         }
 
-    k6 = load_json(wdir / "k6-summary.json")
-    metrics = k6.get("metrics", {})
-    meta = k6.get("slotlab_meta", {})
+    try:
+        k6 = load_json(wdir / "k6-summary.json")
+        mysql_before = load_json(wdir / "mysql-before.json")
+        mysql_after = load_json(wdir / "mysql-after.json")
+    except Exception as exc:
+        return {
+            "group": group,
+            "round": round_no,
+            "valid": False,
+            "issues": [f"failed parsing JSON evidence: {exc}"],
+        }
 
-    mysql_before = load_json(wdir / "mysql-before.json")
-    mysql_after = load_json(wdir / "mysql-after.json")
+    metrics = k6.get("metrics", {}) if isinstance(k6, dict) else {}
+    meta = k6.get("slotlab_meta", {}) if isinstance(k6, dict) else {}
+    if not isinstance(metrics, dict) or not metrics:
+        issues.append("k6-summary.json has missing or empty metrics")
+    if not isinstance(meta, dict) or not meta:
+        issues.append("k6-summary.json has missing or empty slotlab_meta")
 
-    prom_before = (
-        parse_prometheus((wdir / "prom-app1-before.txt").read_text(encoding="utf-8")),
-        parse_prometheus((wdir / "prom-app2-before.txt").read_text(encoding="utf-8")),
+    issues.extend(validate_mysql_snapshot(mysql_before, "mysql-before.json"))
+    issues.extend(validate_mysql_snapshot(mysql_after, "mysql-after.json"))
+
+    prom_b1 = parse_prometheus((wdir / "prom-app1-before.txt").read_text(encoding="utf-8"))
+    prom_b2 = parse_prometheus((wdir / "prom-app2-before.txt").read_text(encoding="utf-8"))
+    prom_a1 = parse_prometheus((wdir / "prom-app1-after.txt").read_text(encoding="utf-8"))
+    prom_a2 = parse_prometheus((wdir / "prom-app2-after.txt").read_text(encoding="utf-8"))
+    prom_before = (prom_b1, prom_b2)
+    prom_after = (prom_a1, prom_a2)
+
+    for label, samples in (
+        ("prom-app1-before.txt", prom_b1),
+        ("prom-app2-before.txt", prom_b2),
+        ("prom-app1-after.txt", prom_a1),
+        ("prom-app2-after.txt", prom_a2),
+    ):
+        if not samples:
+            issues.append(f"{label} is empty or has no valid Prometheus samples")
+
+    required_after_prom = (
+        "slotlab_calendar_cache_requests_total",
+        "slotlab_calendar_read_duration_seconds_count",
+        "hikaricp_connections_acquire_seconds_count",
     )
-    prom_after = (
-        parse_prometheus((wdir / "prom-app1-after.txt").read_text(encoding="utf-8")),
-        parse_prometheus((wdir / "prom-app2-after.txt").read_text(encoding="utf-8")),
-    )
+    for label, samples in (("prom-app1-after.txt", prom_a1), ("prom-app2-after.txt", prom_a2)):
+        for mname in required_after_prom:
+            if not has_metric(samples, mname):
+                issues.append(f"{label} missing required metric {mname}")
 
     runtime = parse_runtime_samples(wdir / "runtime-samples.jsonl")
     if runtime["samples_total"] == 0:
         issues.append("runtime-samples.jsonl is empty")
+    elif runtime["valid_samples"] == 0:
+        issues.append("runtime-samples.jsonl has 0 valid dual-instance Tomcat/Hikari samples")
+
+    outage_event = None
+    if (wdir / "outage-event.json").is_file():
+        try:
+            outage_event = load_json(wdir / "outage-event.json")
+        except Exception as exc:
+            issues.append(f"invalid outage-event.json: {exc}")
+    if group == "outage-switch":
+        if not isinstance(outage_event, dict):
+            issues.append("outage-switch missing valid outage-event.json")
+        elif outage_event.get("exit_code") != 0:
+            issues.append(f"outage-switch docker stop failed (exit_code={outage_event.get('exit_code')})")
 
     reconcile_java_ok = True
     reconcile_sql_ok = True
@@ -281,6 +358,15 @@ def summarize_window(run_dir: Path, spec: dict[str, Any]) -> dict[str, Any]:
     read_total = read_200 + read_503 + read_other + read_timeout
     dropped_iters = parse_counter(metrics, "dropped_iterations")
 
+    read_200_trend = parse_trend(metrics, "cal_read_200_duration")
+    read_503_trend = parse_trend(metrics, "cal_read_503_duration")
+    if read_total <= 0:
+        issues.append("k6-summary.json recorded 0 calendar read requests")
+    if read_200 > 0 and read_200_trend["count"] != read_200:
+        issues.append(f"k6 cal_read_200_duration count ({read_200_trend['count']}) != cal_read_status_200 ({read_200})")
+    if read_503 > 0 and read_503_trend["count"] != read_503:
+        issues.append(f"k6 cal_read_503_duration count ({read_503_trend['count']}) != cal_read_status_503 ({read_503})")
+
     write_hold_201 = parse_counter(metrics, "write_hold_status_201")
     write_hold_409 = parse_counter(metrics, "write_hold_status_409")
     write_hold_503 = parse_counter(metrics, "write_hold_status_503")
@@ -290,10 +376,33 @@ def summarize_window(run_dir: Path, spec: dict[str, Any]) -> dict[str, Any]:
     write_cancel_other = parse_counter(metrics, "write_cancel_status_other")
     write_cancel_timeout = parse_counter(metrics, "write_cancel_timeout")
 
-    com_select_delta = max(0, int(mysql_after.get("Com_select", 0)) - int(mysql_before.get("Com_select", 0)))
-    questions_delta = max(0, int(mysql_after.get("Questions", 0)) - int(mysql_before.get("Questions", 0)))
+    mysql_valid_fields = (
+        not validate_mysql_snapshot(mysql_before, "before")
+        and not validate_mysql_snapshot(mysql_after, "after")
+    )
+    if mysql_valid_fields:
+        raw_com_select_delta = int(mysql_after["Com_select"]) - int(mysql_before["Com_select"])
+        raw_questions_delta = int(mysql_after["Questions"]) - int(mysql_before["Questions"])
+        raw_res_delta = int(mysql_after["reservation_total"]) - int(mysql_before["reservation_total"])
+        raw_cancel_delta = int(mysql_after["reservation_cancelled"]) - int(mysql_before["reservation_cancelled"])
+        if raw_com_select_delta < 0:
+            issues.append(f"negative Com_select delta ({raw_com_select_delta})")
+        if raw_res_delta < 0:
+            issues.append(f"negative reservation_total delta ({raw_res_delta})")
+        if raw_cancel_delta < 0:
+            issues.append(f"negative reservation_cancelled delta ({raw_cancel_delta})")
+        if write_hold_timeout == 0 and raw_res_delta != write_hold_201:
+            issues.append(f"DB reservation_total delta ({raw_res_delta}) != k6 write_hold_201 ({write_hold_201})")
+        if write_cancel_timeout == 0 and raw_cancel_delta != write_cancel_200:
+            issues.append(f"DB reservation_cancelled delta ({raw_cancel_delta}) != k6 write_cancel_200 ({write_cancel_200})")
+        com_select_delta = max(0, raw_com_select_delta)
+        questions_delta = max(0, raw_questions_delta)
+    else:
+        com_select_delta = 0
+        questions_delta = 0
 
     db_load_count = int(round(prom_delta(prom_before, prom_after, "slotlab_calendar_db_load_duration_seconds_count")))
+    read_dur_count = int(round(prom_delta(prom_before, prom_after, "slotlab_calendar_read_duration_seconds_count")))
     cache_hit = int(round(prom_delta(prom_before, prom_after, "slotlab_calendar_cache_requests_total", {"outcome": "hit"})))
     cache_miss = int(round(prom_delta(prom_before, prom_after, "slotlab_calendar_cache_requests_total", {"outcome": "miss"})))
     cache_coalesced = int(round(prom_delta(prom_before, prom_after, "slotlab_calendar_cache_requests_total", {"outcome": "coalesced"})))
@@ -301,6 +410,15 @@ def summarize_window(run_dir: Path, spec: dict[str, Any]) -> dict[str, Any]:
     cache_rejected = int(round(prom_delta(prom_before, prom_after, "slotlab_calendar_cache_requests_total", {"outcome": "rejected_overload"})))
     cache_bypass = int(round(prom_delta(prom_before, prom_after, "slotlab_calendar_cache_requests_total", {"outcome": "bypass"})))
     cache_req_total = int(round(prom_delta(prom_before, prom_after, "slotlab_calendar_cache_requests_total")))
+
+    if cache_req_total != read_dur_count:
+        issues.append(
+            f"server metric conservation mismatch: cache.requests ({cache_req_total}) != read.duration.count ({read_dur_count})"
+        )
+    if read_timeout == 0 and cache_req_total != read_total:
+        issues.append(
+            f"request count conservation mismatch: server cache.requests ({cache_req_total}) != k6 read_total ({read_total})"
+        )
 
     inv_ok = int(round(prom_delta(prom_before, prom_after, "slotlab_calendar_cache_invalidation_total", {"outcome": "ok"})))
     inv_err = int(round(prom_delta(prom_before, prom_after, "slotlab_calendar_cache_invalidation_total", {"outcome": "error"})))
@@ -321,10 +439,6 @@ def summarize_window(run_dir: Path, spec: dict[str, Any]) -> dict[str, Any]:
         if v is not None
     ]
     hikari_acq_max_ms = max(hikari_acq_max_vals) * 1000.0 if hikari_acq_max_vals else None
-
-    outage_event = None
-    if (wdir / "outage-event.json").is_file():
-        outage_event = load_json(wdir / "outage-event.json")
 
     db_loads_per_read = (db_load_count / read_total) if read_total > 0 else None
     com_select_per_read = (com_select_delta / read_total) if read_total > 0 else None
@@ -360,8 +474,8 @@ def summarize_window(run_dir: Path, spec: dict[str, Any]) -> dict[str, Any]:
             "timeout": read_timeout,
             "dropped_iterations": dropped_iters,
             "completion_ratio": read_completion_ratio,
-            "latency_200_ms": parse_trend(metrics, "cal_read_200_duration"),
-            "latency_503_ms": parse_trend(metrics, "cal_read_503_duration"),
+            "latency_200_ms": read_200_trend,
+            "latency_503_ms": read_503_trend,
         },
         "writes": {
             "hold_201": write_hold_201,
@@ -624,9 +738,11 @@ def render_markdown(summary: dict[str, Any]) -> str:
         "",
     ])
 
-    if summary["parity_errors"] or any(not w["valid"] for w in summary["windows"]):
-        lines.append("## 4. Validation Issues")
+    if summary.get("completeness_errors") or summary["parity_errors"] or any(not w["valid"] for w in summary["windows"]):
+        lines.append("## 5. Validation Issues")
         lines.append("")
+        for err in summary.get("completeness_errors", []):
+            lines.append(f"- COMPLETENESS: {err}")
         for err in summary["parity_errors"]:
             lines.append(f"- PARITY: {err}")
         for w in summary["windows"]:
@@ -637,25 +753,52 @@ def render_markdown(summary: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def check_manifest_completeness(expected_windows: list[dict[str, Any]], rounds: int) -> tuple[bool, list[str]]:
+    errors: list[str] = []
+    if rounds < 1:
+        errors.append(f"invalid rounds={rounds} (expected >= 1)")
+        return False, errors
+
+    required_keys = {(g, r) for r in range(1, rounds + 1) for g in ALL_GROUPS}
+    seen: dict[tuple[str, int], int] = {}
+    for spec in expected_windows:
+        key = (str(spec.get("group", "")), int(spec.get("round", 0)))
+        seen[key] = seen.get(key, 0) + 1
+        if key not in required_keys:
+            errors.append(f"unexpected window in manifest: {key[0]} round-{key[1]}")
+
+    for key, count in sorted(seen.items()):
+        if count > 1:
+            errors.append(f"duplicate window in manifest: {key[0]} round-{key[1]} (count={count})")
+
+    for key in sorted(required_keys):
+        if key not in seen:
+            errors.append(f"missing expected window in manifest: {key[0]} round-{key[1]}")
+
+    return len(errors) == 0, errors
+
+
 def summarize_run(run_dir: Path) -> dict[str, Any]:
     manifest_path = run_dir / "manifest.json"
     if not manifest_path.is_file():
         raise FileNotFoundError(f"manifest.json not found in {run_dir}")
     manifest = load_json(manifest_path)
     expected_windows = manifest.get("expected_windows", [])
+    rounds = int(manifest.get("rounds", 0))
     if not expected_windows:
         raise ValueError("manifest.json has empty expected_windows")
 
+    completeness_ok, completeness_errors = check_manifest_completeness(expected_windows, rounds)
     windows = [summarize_window(run_dir, spec) for spec in expected_windows]
-    parity_ok, parity_errors = check_primary_parity(windows, int(manifest.get("rounds", 1)))
+    parity_ok, parity_errors = check_primary_parity(windows, rounds)
 
     groups: dict[str, dict[str, Any]] = {}
     for g in ALL_GROUPS:
         g_rows = [w for w in windows if w["group"] == g]
         groups[g] = aggregate_group(g_rows)
 
-    all_valid = parity_ok and all(w["valid"] for w in windows)
-    comparisons = compute_comparisons(groups) if parity_ok else {
+    all_valid = completeness_ok and parity_ok and all(w["valid"] for w in windows)
+    comparisons = compute_comparisons(groups) if (completeness_ok and parity_ok) else {
         "calendar_db_load_reduction_rate": None,
         "mysql_com_select_reduction_rate": None,
         "outage_extra_read_200_p95_vs_hot_ms": None,
@@ -670,6 +813,8 @@ def summarize_run(run_dir: Path) -> dict[str, Any]:
     summary = {
         "manifest": manifest,
         "all_valid": all_valid,
+        "completeness_ok": completeness_ok,
+        "completeness_errors": completeness_errors,
         "primary_parity_ok": parity_ok,
         "parity_errors": parity_errors,
         "groups": groups,

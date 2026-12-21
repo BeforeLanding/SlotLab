@@ -24,6 +24,7 @@ param(
     [int]$Seed = 20260401,
     [string]$K6Image = "grafana/k6:0.54.0",
     [string]$RunName = "",
+    [switch]$SkipMavenBuild,
     [switch]$KeepUp
 )
 
@@ -36,6 +37,8 @@ function Write-Utf8File {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$pomFile = Join-Path $repoRoot "pom.xml"
+$composeProject = "slotlab-cal-bench"
 $composeFile = Join-Path $repoRoot "docker-compose.calendar-bench.yml"
 $seedSql = Join-Path $PSScriptRoot "seed-calendar-bench.sql"
 $reconcileSql = Join-Path $repoRoot "scripts\reconcile.sql"
@@ -88,7 +91,7 @@ function Ensure-RedisRunningAndFlushed {
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        docker compose -f $composeFile start redis 2>&1 | Out-Null
+        docker compose -p $composeProject -f $composeFile start redis 2>&1 | Out-Null
         $deadline = (Get-Date).AddSeconds(30)
         while ((Get-Date) -lt $deadline) {
             $pong = docker exec $redisContainer redis-cli ping 2>$null
@@ -134,7 +137,7 @@ function Recreate-Apps {
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        docker compose -f $composeFile up -d --force-recreate app1 app2 2>&1 | Out-Null
+        docker compose -p $composeProject -f $composeFile up -d --force-recreate app1 app2 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "docker compose recreate app1/app2 failed (exit=$LASTEXITCODE)" }
     } finally {
         $ErrorActionPreference = $prevEap
@@ -367,13 +370,26 @@ $manifest = [ordered]@{
 Write-Utf8File -Path (Join-Path $runDir "manifest.json") -Content ($manifest | ConvertTo-Json -Depth 6)
 
 try {
-    Write-Host "[cal-bench] Building M4 app image and starting MySQL + Redis..."
+    if (-not $SkipMavenBuild) {
+        Write-Host "[cal-bench] Packaging SlotLab JAR via Maven (mvn -o package -DskipTests)..."
+        mvn -o -f $pomFile package -DskipTests
+        if ($LASTEXITCODE -ne 0) { throw "Maven JAR package failed (exit=$LASTEXITCODE)" }
+    }
+    $builtJar = Get-ChildItem -Path (Join-Path $repoRoot "target") -Filter "slotlab-*.jar" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notlike "*.original" } |
+        Select-Object -First 1
+    if (-not $builtJar) {
+        throw "No packaged target/slotlab-*.jar found; run without -SkipMavenBuild"
+    }
+    Write-Host "[cal-bench] Using packaged JAR: $($builtJar.Name) (LastWriteTimeUtc=$($builtJar.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')))"
+
+    Write-Host "[cal-bench] Building M4 app image and starting MySQL + Redis (project=$composeProject)..."
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        docker compose -f $composeFile build app1 2>&1 | Out-Null
+        docker compose -p $composeProject -f $composeFile build app1 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "docker compose build app1 failed (exit=$LASTEXITCODE)" }
-        docker compose -f $composeFile up -d mysql redis 2>&1 | Out-Null
+        docker compose -p $composeProject -f $composeFile up -d mysql redis 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "docker compose up mysql/redis failed (exit=$LASTEXITCODE)" }
 
         $mysqlReady = $false
@@ -512,10 +528,10 @@ try {
     Write-Host "[cal-bench] DONE. Summary written to $runDir\summary.md"
 } finally {
     if (-not $KeepUp) {
-        Write-Host "[cal-bench] Tearing down calendar bench containers..."
+        Write-Host "[cal-bench] Tearing down calendar bench containers (project=$composeProject)..."
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
-        docker compose -f $composeFile down -v 2>&1 | Out-Null
+        docker compose -p $composeProject -f $composeFile down -v 2>&1 | Out-Null
         $ErrorActionPreference = $prevEap
     }
 }
