@@ -104,10 +104,12 @@ class SlotLabDemo extends MySqlIntegrationTestBase {
             assertThat(p).isNotEqualTo(q);
             // Run this class alone. Only INSERT into the new container, never truncate a database.
             var db = a.getBean(JdbcTemplate.class);
-            db.update("INSERT INTO lab_member(id, enabled) VALUES (101,1),(102,1),(103,1),(104,1)");
-            db.update("INSERT INTO gpu_card(id,pool_id) VALUES (21,2),(22,2)");
-            db.update("INSERT INTO pool_day(pool_id,service_day) VALUES (2,?)", DEMO_DAY);
-            db.update("INSERT INTO card_day(pool_id,card_id,service_day) VALUES (2,21,?),(2,22,?)", DEMO_DAY, DEMO_DAY);
+            assertThat(db.update("INSERT INTO lab_member(id, enabled) VALUES (101,1),(102,1),(103,1),(104,1)"))
+                    .isEqualTo(4);
+            assertThat(db.update("INSERT INTO gpu_card(id,pool_id) VALUES (21,2),(22,2)")).isEqualTo(2);
+            assertThat(db.update("INSERT INTO pool_day(pool_id,service_day) VALUES (2,?)", DEMO_DAY)).isOne();
+            assertThat(db.update("INSERT INTO card_day(pool_id,card_id,service_day) VALUES (2,21,?),(2,22,?)",
+                    DEMO_DAY, DEMO_DAY)).isEqualTo(2);
 
             Reply temp = hold(p, 101, "temp", "10:00", 30).expect(201);
             Reply left = hold(q, 102, "left", "10:00", 30).expect(201);
@@ -117,6 +119,7 @@ class SlotLabDemo extends MySqlIntegrationTestBase {
             JsonNode cards = call(q, 101, CALENDAR, null, null).expect(200).data().required("cards");
             assertThat(cards.size()).isEqualTo(2);
             for (int i = 0; i < 2; i++) {
+                assertThat(cards.get(i).required("cardId").asLong()).isEqualTo(21L + i);
                 JsonNode slots = cards.get(i).required("occupied");
                 assertThat(slots.required(4).booleanValue()).isEqualTo(i == 1);
                 assertThat(slots.required(5).booleanValue()).isEqualTo(i == 0);
@@ -132,6 +135,8 @@ class SlotLabDemo extends MySqlIntegrationTestBase {
                 var second = threads.submit(() -> compete(q, 104, gate));
                 Reply x = first.get(20, TimeUnit.SECONDS), y = second.get(20, TimeUnit.SECONDS);
                 winner = (x.status() == 201 ? x : y).expect(201);
+                assertThat(winner.data().required("cardId").asLong()).isEqualTo(21L);
+                assertThat(winner.data().required("status").asText()).isEqualTo("HELD");
                 Reply loser = (x.status() == 201 ? y : x).expect(409);
                 assertThat(loser.data().required("code").asText()).isEqualTo("NO_CONTIGUOUS_CARD");
                 nextMember = loser.member();
@@ -154,7 +159,7 @@ class SlotLabDemo extends MySqlIntegrationTestBase {
             Reply prior = call(p, winner.member(), PATH + "/" + winner.id(), null, null).expect(200);
             assertThat(prior.data().required("status").asText()).isEqualTo("EXPIRED");
             Reply fresh = hold(p, nextMember, "after-expiry", "10:00", 60).expect(201);
-            assertThat(fresh.data().get("cardId")).isEqualTo(winner.data().get("cardId"));
+            assertThat(fresh.data().required("cardId")).isEqualTo(winner.data().required("cardId"));
             assertThat(c.getBean(BookingService.class).replayExpireById(winner.id()))
                     .isEqualTo(BookingService.ExpireOutcome.SKIPPED);
             assertThat(c.getBean(JdbcTemplate.class).queryForObject(
