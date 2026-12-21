@@ -1,5 +1,6 @@
 package dev.slotlab.notification.mapper;
 
+import dev.slotlab.notification.domain.AuthoritativeNotificationFact;
 import dev.slotlab.notification.domain.UserNotificationRecord;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -15,6 +16,8 @@ public interface NotificationMapper {
             @Param("eventId") String eventId,
             @Param("processedAt") Instant processedAt
     );
+
+    AuthoritativeNotificationFact findAuthoritativeFactByEventId(@Param("eventId") String eventId);
 
     int insertUserNotification(UserNotificationInsertParam param);
 

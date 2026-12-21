@@ -7,6 +7,7 @@ import dev.slotlab.booking.domain.IdempotencyKey;
 import dev.slotlab.booking.domain.ReservationRecord;
 import dev.slotlab.booking.service.BookingService;
 import dev.slotlab.common.time.TimeProvider;
+import dev.slotlab.notification.domain.InvalidNotificationFactException;
 import dev.slotlab.notification.domain.OutboxEventRecord;
 import dev.slotlab.notification.domain.OutboxEventType;
 import dev.slotlab.notification.domain.OutboxPayload;
@@ -566,6 +567,93 @@ class OutboxEndToEndT15IT extends MySqlIntegrationTestBase {
         jdbc.update("DELETE FROM user_notification WHERE id = ?", notifId);
         OutboxReconciler.OutboxReconcileReport missingNotifReport = outboxReconciler.reconcile(clock.now(), true);
         assertThat(missingNotifReport.sentMissingNotification()).containsExactly(evCancelled.eventId());
+    }
+
+    @Test
+    void rejectsTamperedUserIdCardIdAndMissingOutboxEventWithFullConsumerRollback() throws Exception {
+        // --- Case A: Tampered userId in outbox JSON (member 101's reservation tampered to member 102) ---
+        ReservationRecord resA = bookingService.hold(
+                101L,
+                IdempotencyKey.of("fact-tamper-user"),
+                new BookingService.HoldRequest(2L, "2027-01-06T10:00:00+08:00", 60)
+        ).reservation();
+        bookingService.confirm(101L, resA.id());
+        OutboxEventRecord evA = outboxMapper.findByReservationAndType(resA.id(), OutboxEventType.RESERVATION_CONFIRMED);
+        jdbc.update("UPDATE outbox_event SET payload_json = JSON_SET(payload_json, '$.userId', 102) WHERE id = ?", evA.id());
+
+        OutboxRelayWorker.OutboxRoundResult roundA = relayWorker.runOneRound();
+        assertThat(roundA.claimed()).isEqualTo(1);
+        assertThat(roundA.sent()).isZero();
+        assertThat(roundA.retried()).isEqualTo(1);
+        assertThat(countRows("inbox_processed")).isZero();
+        assertThat(countRows("user_notification")).isZero();
+        assertThat(outboxMapper.findById(evA.id()).lastError())
+                .isEqualTo("DISPATCH_FAILED:InvalidNotificationFactException");
+        assertThat(objectMapper.readTree(get(port, "/v1/notifications", "Bearer member-101").body())).isEmpty();
+        assertThat(objectMapper.readTree(get(port, "/v1/notifications", "Bearer member-102").body())).isEmpty();
+
+        // Clean fixture for Case B
+        resetAndSeedDefaultFixture(jdbc);
+
+        // --- Case B: Tampered cardId in outbox JSON (real card 21 tampered to 999) ---
+        ReservationRecord resB = bookingService.hold(
+                101L,
+                IdempotencyKey.of("fact-tamper-card"),
+                new BookingService.HoldRequest(2L, "2027-01-06T10:00:00+08:00", 60)
+        ).reservation();
+        bookingService.confirm(101L, resB.id());
+        OutboxEventRecord evB = outboxMapper.findByReservationAndType(resB.id(), OutboxEventType.RESERVATION_CONFIRMED);
+        jdbc.update("UPDATE outbox_event SET payload_json = JSON_SET(payload_json, '$.cardId', 999) WHERE id = ?", evB.id());
+
+        OutboxRelayWorker.OutboxRoundResult roundB = relayWorker.runOneRound();
+        assertThat(roundB.claimed()).isEqualTo(1);
+        assertThat(roundB.sent()).isZero();
+        assertThat(roundB.retried()).isEqualTo(1);
+        assertThat(countRows("inbox_processed")).isZero();
+        assertThat(countRows("user_notification")).isZero();
+        assertThat(outboxMapper.findById(evB.id()).lastError())
+                .isEqualTo("DISPATCH_FAILED:InvalidNotificationFactException");
+
+        // Clean fixture for Case C
+        resetAndSeedDefaultFixture(jdbc);
+
+        // --- Case C: Forged eventId with no matching outbox_event row rejected and rolled back; real event succeeds ---
+        ReservationRecord resC = bookingService.hold(
+                101L,
+                IdempotencyKey.of("fact-forged-event"),
+                new BookingService.HoldRequest(2L, "2027-01-06T10:00:00+08:00", 60)
+        ).reservation();
+        bookingService.confirm(101L, resC.id());
+        OutboxEventRecord realEvC = outboxMapper.findByReservationAndType(resC.id(), OutboxEventType.RESERVATION_CONFIRMED);
+        OutboxPayload realPayload = payloadCodec.decodeAndValidate(
+                realEvC.payloadJson(), realEvC.eventId(), OutboxEventType.RESERVATION_CONFIRMED, resC.id());
+        OutboxPayload forgedPayload = new OutboxPayload(
+                UUID.randomUUID().toString(),
+                realPayload.eventType(),
+                realPayload.reservationId(),
+                realPayload.userId(),
+                realPayload.poolId(),
+                realPayload.cardId(),
+                realPayload.serviceDay(),
+                realPayload.startSlot(),
+                realPayload.nSlots(),
+                realPayload.startAt(),
+                realPayload.confirmedAt()
+        );
+
+        double errBefore = counterValue(meterRegistry, "slotlab.notification.consume", "error");
+        assertThatThrownBy(() -> consumerService.consume(forgedPayload))
+                .isInstanceOf(InvalidNotificationFactException.class);
+        assertThat(counterValue(meterRegistry, "slotlab.notification.consume", "error") - errBefore).isEqualTo(1.0);
+        assertThat(countRows("inbox_processed")).isZero();
+        assertThat(countRows("user_notification")).isZero();
+
+        // Delivering the real outbox_event afterward succeeds cleanly with exact 1 notification and clean reconciler
+        OutboxRelayWorker.OutboxRoundResult roundC = relayWorker.runOneRound();
+        assertThat(roundC.sent()).isEqualTo(1);
+        assertThat(countRows("inbox_processed")).isEqualTo(1);
+        assertThat(countRows("user_notification")).isEqualTo(1);
+        assertThat(outboxReconciler.reconcile(clock.now(), true).isClean()).isTrue();
     }
 
     private int countRows(String table) {

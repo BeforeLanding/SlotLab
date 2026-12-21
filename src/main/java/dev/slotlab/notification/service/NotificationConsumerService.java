@@ -2,6 +2,8 @@ package dev.slotlab.notification.service;
 
 import dev.slotlab.booking.domain.SlotWindow;
 import dev.slotlab.common.time.TimeProvider;
+import dev.slotlab.notification.domain.AuthoritativeNotificationFact;
+import dev.slotlab.notification.domain.InvalidNotificationFactException;
 import dev.slotlab.notification.domain.OutboxPayload;
 import dev.slotlab.notification.mapper.NotificationMapper;
 import dev.slotlab.notification.mapper.UserNotificationInsertParam;
@@ -19,6 +21,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Objects;
 
 @Service
 public class NotificationConsumerService {
@@ -91,11 +94,15 @@ public class NotificationConsumerService {
                     throw new IllegalStateException("Expected 1 inbox_processed row inserted, got " + inboxInserted);
                 }
 
+                // Authoritative DB fact verification inside the same consumer TX (does NOT require CONFIRMED or SENT)
+                AuthoritativeNotificationFact fact = notificationMapper.findAuthoritativeFactByEventId(payload.eventId());
+                verifyAuthoritativeFact(payload, fact);
+
                 UserNotificationInsertParam notifParam = new UserNotificationInsertParam(
-                        payload.userId(),
-                        payload.reservationId(),
-                        payload.eventId(),
-                        payload.eventType().name(),
+                        fact.userId(),
+                        fact.reservationId(),
+                        fact.eventId(),
+                        fact.eventType(),
                         buildTitle(payload),
                         buildFactualHistoricalBody(payload),
                         now
@@ -120,6 +127,31 @@ public class NotificationConsumerService {
             log.warn("notification.consume eventId={} reservationId={} outcome=error type={}",
                     payload.eventId(), payload.reservationId(), ex.getClass().getSimpleName());
             throw ex;
+        }
+    }
+
+    private static void verifyAuthoritativeFact(OutboxPayload payload, AuthoritativeNotificationFact fact) {
+        if (fact == null) {
+            throw new InvalidNotificationFactException("No matching outbox_event and reservation for eventId");
+        }
+        if (!Objects.equals(fact.eventId(), payload.eventId())
+                || !Objects.equals(fact.eventType(), payload.eventType().name())
+                || fact.reservationId() != payload.reservationId()) {
+            throw new InvalidNotificationFactException("Outbox event identity mismatch");
+        }
+        if (fact.userId() != payload.userId()
+                || fact.poolId() != payload.poolId()
+                || fact.cardId() != payload.cardId()) {
+            throw new InvalidNotificationFactException("Reservation ownership or resource mismatch");
+        }
+        if (!Objects.equals(fact.serviceDay(), payload.serviceDay())
+                || fact.startSlot() != payload.startSlot()
+                || fact.nSlots() != payload.nSlots()
+                || !Objects.equals(fact.startAt(), payload.startAt())) {
+            throw new InvalidNotificationFactException("Reservation slot window mismatch");
+        }
+        if (fact.confirmedAt() == null || !Objects.equals(fact.confirmedAt(), payload.confirmedAt())) {
+            throw new InvalidNotificationFactException("Reservation confirmation timestamp mismatch");
         }
     }
 
