@@ -8,6 +8,9 @@ SET @bench_day = COALESCE(
     DATE_FORMAT(DATE_ADD(DATE(CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', '+08:00')), INTERVAL 1 DAY), '%Y-%m-%d')
 );
 
+DELETE FROM user_notification;
+DELETE FROM inbox_processed;
+DELETE FROM outbox_event;
 DELETE FROM expiry_failure;
 DELETE FROM slot_claim;
 DELETE FROM reservation;

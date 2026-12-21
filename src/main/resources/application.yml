@@ -17,6 +17,21 @@ spring:
       port: ${SLOTLAB_REDIS_PORT:6379}
       timeout: ${SLOTLAB_REDIS_TIMEOUT:300ms}
       connect-timeout: ${SLOTLAB_REDIS_CONNECT_TIMEOUT:300ms}
+  rabbitmq:
+    host: ${SLOTLAB_RABBIT_HOST:localhost}
+    port: ${SLOTLAB_RABBIT_PORT:5672}
+    username: ${SLOTLAB_RABBIT_USER:guest}
+    password: ${SLOTLAB_RABBIT_PASSWORD:guest}
+    connection-timeout: ${SLOTLAB_RABBIT_CONNECT_TIMEOUT:3s}
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+    listener:
+      simple:
+        acknowledge-mode: manual
+        default-requeue-rejected: false
+        auto-startup: false
 
 mybatis:
   mapper-locations: classpath:mapper/*.xml
@@ -37,6 +52,8 @@ management:
   health:
     redis:
       enabled: false
+    rabbit:
+      enabled: false
 
 slotlab:
   auth:
@@ -55,6 +72,24 @@ slotlab:
     scheduler-enabled: true
     poll-interval-ms: 5000
     page-size: 100
+  outbox:
+    scheduler-enabled: false
+    transport: local
+    poll-interval-ms: 1000
+    batch-size: 20
+    rabbit-batch-size: 5
+    lease-duration-ms: 30000
+    rabbit:
+      exchange: slotlab.events
+      routing-key: reservation.confirmed
+      queue: slotlab.notifications.q
+      dlx-exchange: slotlab.dlx
+      dlq-routing-key: reservation.confirmed.dlq
+      dlq-queue: slotlab.notifications.dlq
+      confirm-timeout-ms: 3000
+      max-consume-retries: 3
+      retry-backoff-ms: 200
+      listener-enabled: true
 
 logging:
   pattern:

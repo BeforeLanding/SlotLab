@@ -15,6 +15,7 @@ public record ReservationRecord(
         String idemKey,
         ReservationStatus status,
         Instant expiresAt,
+        Instant confirmedAt,
         Instant createdAt
 ) {
     public boolean matchesRequestTuple(long poolId, SlotWindow window) {

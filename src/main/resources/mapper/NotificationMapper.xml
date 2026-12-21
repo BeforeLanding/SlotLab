@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="dev.slotlab.notification.mapper.NotificationMapper">
+
+    <resultMap id="UserNotificationRecordMap" type="dev.slotlab.notification.domain.UserNotificationRecord">
+        <constructor>
+            <idArg column="id" javaType="_long"/>
+            <arg column="user_id" javaType="_long"/>
+            <arg column="reservation_id" javaType="_long"/>
+            <arg column="event_id" javaType="java.lang.String"/>
+            <arg column="event_type" javaType="java.lang.String"/>
+            <arg column="title" javaType="java.lang.String"/>
+            <arg column="body" javaType="java.lang.String"/>
+            <arg column="created_at" javaType="java.time.Instant"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="AuthoritativeNotificationFactMap" type="dev.slotlab.notification.domain.AuthoritativeNotificationFact">
+        <constructor>
+            <arg column="event_id" javaType="java.lang.String"/>
+            <arg column="event_type" javaType="java.lang.String"/>
+            <arg column="reservation_id" javaType="_long"/>
+            <arg column="user_id" javaType="_long"/>
+            <arg column="pool_id" javaType="_long"/>
+            <arg column="card_id" javaType="_long"/>
+            <arg column="service_day" javaType="java.time.LocalDate"/>
+            <arg column="start_slot" javaType="_int"/>
+            <arg column="n_slots" javaType="_int"/>
+            <arg column="start_at" javaType="java.time.Instant"/>
+            <arg column="confirmed_at" javaType="java.time.Instant"/>
+        </constructor>
+    </resultMap>
+
+    <insert id="insertInboxProcessed">
+        INSERT INTO inbox_processed (consumer_group, event_id, processed_at)
+        VALUES (#{consumerGroup}, #{eventId}, #{processedAt})
+    </insert>
+
+    <select id="findAuthoritativeFactByEventId" resultMap="AuthoritativeNotificationFactMap">
+        SELECT
+            o.event_id,
+            o.event_type,
+            o.reservation_id,
+            r.user_id,
+            r.pool_id,
+            r.card_id,
+            r.service_day,
+            r.start_slot,
+            r.n_slots,
+            r.start_at,
+            r.confirmed_at
+        FROM outbox_event o
+        JOIN reservation r ON r.id = o.reservation_id
+        WHERE o.event_id = #{eventId}
+    </select>
+
+    <insert id="insertUserNotification"
+            parameterType="dev.slotlab.notification.mapper.UserNotificationInsertParam"
+            useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO user_notification (
+            user_id, reservation_id, event_id, event_type, title, body, created_at
+        ) VALUES (
+            #{userId}, #{reservationId}, #{eventId}, #{eventType}, #{title}, #{body}, #{createdAt}
+        )
+    </insert>
+
+    <select id="listUserNotifications" resultMap="UserNotificationRecordMap">
+        SELECT id, user_id, reservation_id, event_id, event_type, title, body, created_at
+        FROM user_notification
+        WHERE user_id = #{userId}
+        ORDER BY created_at DESC, id DESC
+        LIMIT #{limit}
+    </select>
+
+</mapper>

@@ -235,13 +235,7 @@ class DualInstanceExpiryWorkerIT extends MySqlIntegrationTestBase {
              ConfigurableApplicationContext app2 = startInstance()) {
 
             JdbcTemplate jdbc = app1.getBean(JdbcTemplate.class);
-            jdbc.execute("DELETE FROM expiry_failure");
-            jdbc.execute("DELETE FROM slot_claim");
-            jdbc.execute("DELETE FROM reservation");
-            jdbc.execute("DELETE FROM card_day");
-            jdbc.execute("DELETE FROM pool_day");
-            jdbc.execute("DELETE FROM gpu_card");
-            jdbc.execute("DELETE FROM lab_member");
+            clearAllBusinessTables(jdbc);
 
             // Seed 220 members, 220 cards in pool 2 on 2027-01-06 so 210 holds can coexist cleanly
             LocalDate day = DEMO_DAY;

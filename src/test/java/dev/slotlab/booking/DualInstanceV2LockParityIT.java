@@ -101,13 +101,7 @@ class DualInstanceV2LockParityIT extends MySqlIntegrationTestBase {
     }
 
     private static void truncateAll(JdbcTemplate jdbc) {
-        jdbc.execute("DELETE FROM expiry_failure");
-        jdbc.execute("DELETE FROM slot_claim");
-        jdbc.execute("DELETE FROM reservation");
-        jdbc.execute("DELETE FROM card_day");
-        jdbc.execute("DELETE FROM pool_day");
-        jdbc.execute("DELETE FROM gpu_card");
-        jdbc.execute("DELETE FROM lab_member");
+        clearAllBusinessTables(jdbc);
     }
 
     @ParameterizedTest

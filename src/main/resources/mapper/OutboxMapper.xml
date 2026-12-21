@@ -1,0 +1,184 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="dev.slotlab.notification.mapper.OutboxMapper">
+
+    <resultMap id="OutboxEventRecordMap" type="dev.slotlab.notification.domain.OutboxEventRecord">
+        <constructor>
+            <idArg column="id" javaType="_long"/>
+            <arg column="event_id" javaType="java.lang.String"/>
+            <arg column="reservation_id" javaType="_long"/>
+            <arg column="event_type" javaType="java.lang.String"/>
+            <arg column="payload_json" javaType="java.lang.String"/>
+            <arg column="status" javaType="dev.slotlab.notification.domain.OutboxStatus"/>
+            <arg column="attempts" javaType="_int"/>
+            <arg column="reclaim_count" javaType="_int"/>
+            <arg column="next_attempt_at" javaType="java.time.Instant"/>
+            <arg column="lease_token" javaType="java.lang.String"/>
+            <arg column="claimed_by" javaType="java.lang.String"/>
+            <arg column="lease_until" javaType="java.time.Instant"/>
+            <arg column="last_error" javaType="java.lang.String"/>
+            <arg column="created_at" javaType="java.time.Instant"/>
+            <arg column="updated_at" javaType="java.time.Instant"/>
+            <arg column="sent_at" javaType="java.time.Instant"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="OutboxBacklogSnapshotMap" type="dev.slotlab.notification.mapper.OutboxBacklogSnapshot">
+        <constructor>
+            <arg column="pending_due_count" javaType="_long"/>
+            <arg column="expired_lease_count" javaType="_long"/>
+            <arg column="dead_count" javaType="_long"/>
+        </constructor>
+    </resultMap>
+
+    <sql id="OutboxColumns">
+        id, event_id, reservation_id, event_type, payload_json,
+        status, attempts, reclaim_count, next_attempt_at,
+        lease_token, claimed_by, lease_until, last_error,
+        created_at, updated_at, sent_at
+    </sql>
+
+    <insert id="insert" parameterType="dev.slotlab.notification.mapper.OutboxInsertParam"
+            useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO outbox_event (
+            event_id, reservation_id, event_type, payload_json,
+            status, attempts, reclaim_count, next_attempt_at,
+            lease_token, claimed_by, lease_until, last_error,
+            created_at, updated_at, sent_at
+        ) VALUES (
+            #{eventId}, #{reservationId}, #{eventType}, #{payloadJson},
+            #{status}, 0, 0, #{nextAttemptAt},
+            NULL, NULL, NULL, NULL,
+            #{createdAt}, #{updatedAt}, NULL
+        )
+    </insert>
+
+    <select id="findByReservationAndType" resultMap="OutboxEventRecordMap">
+        SELECT <include refid="OutboxColumns"/>
+        FROM outbox_event
+        WHERE reservation_id = #{reservationId}
+          AND event_type = #{eventType}
+    </select>
+
+    <select id="findById" resultMap="OutboxEventRecordMap">
+        SELECT <include refid="OutboxColumns"/>
+        FROM outbox_event
+        WHERE id = #{id}
+    </select>
+
+    <select id="lockExpiredClaimedForUpdateSkipLocked" resultMap="OutboxEventRecordMap">
+        SELECT <include refid="OutboxColumns"/>
+        FROM outbox_event FORCE INDEX (ix_outbox_lease)
+        WHERE status = 'CLAIMED'
+          AND lease_until &lt;= #{now}
+        ORDER BY lease_until ASC, id ASC
+        LIMIT #{limit}
+        FOR UPDATE SKIP LOCKED
+    </select>
+
+    <select id="lockDuePendingForUpdateSkipLocked" resultMap="OutboxEventRecordMap">
+        SELECT <include refid="OutboxColumns"/>
+        FROM outbox_event FORCE INDEX (ix_outbox_pending)
+        WHERE status = 'PENDING'
+          AND next_attempt_at &lt;= #{now}
+        ORDER BY next_attempt_at ASC, id ASC
+        LIMIT #{limit}
+        FOR UPDATE SKIP LOCKED
+    </select>
+
+    <update id="claimPendingRow">
+        UPDATE outbox_event
+        SET status = 'CLAIMED',
+            next_attempt_at = NULL,
+            lease_token = #{leaseToken},
+            claimed_by = #{claimedBy},
+            lease_until = #{leaseUntil},
+            updated_at = #{now}
+        WHERE id = #{id}
+          AND status = 'PENDING'
+    </update>
+
+    <update id="reclaimExpiredRow">
+        UPDATE outbox_event
+        SET status = 'CLAIMED',
+            next_attempt_at = NULL,
+            lease_token = #{leaseToken},
+            claimed_by = #{claimedBy},
+            lease_until = #{leaseUntil},
+            reclaim_count = reclaim_count + 1,
+            updated_at = #{now}
+        WHERE id = #{id}
+          AND status = 'CLAIMED'
+          AND lease_token = #{expectedLeaseToken}
+    </update>
+
+    <update id="markSent">
+        UPDATE outbox_event
+        SET status = 'SENT',
+            sent_at = #{now},
+            updated_at = #{now},
+            next_attempt_at = NULL,
+            lease_token = NULL,
+            claimed_by = NULL,
+            lease_until = NULL,
+            last_error = NULL
+        WHERE id = #{id}
+          AND status = 'CLAIMED'
+          AND lease_token = #{leaseToken}
+    </update>
+
+    <update id="markFailedForRetry">
+        UPDATE outbox_event
+        SET status = 'PENDING',
+            attempts = attempts + 1,
+            next_attempt_at = #{nextAttemptAt},
+            lease_token = NULL,
+            claimed_by = NULL,
+            lease_until = NULL,
+            last_error = #{lastError},
+            updated_at = #{now}
+        WHERE id = #{id}
+          AND status = 'CLAIMED'
+          AND lease_token = #{leaseToken}
+    </update>
+
+    <update id="markDead">
+        UPDATE outbox_event
+        SET status = 'DEAD',
+            attempts = attempts + 1,
+            next_attempt_at = NULL,
+            lease_token = NULL,
+            claimed_by = NULL,
+            lease_until = NULL,
+            last_error = #{lastError},
+            updated_at = #{now}
+        WHERE id = #{id}
+          AND status = 'CLAIMED'
+          AND lease_token = #{leaseToken}
+    </update>
+
+    <update id="replayDeadEvent">
+        UPDATE outbox_event
+        SET status = 'PENDING',
+            attempts = 0,
+            next_attempt_at = #{now},
+            lease_token = NULL,
+            claimed_by = NULL,
+            lease_until = NULL,
+            last_error = NULL,
+            updated_at = #{now}
+        WHERE id = #{id}
+          AND status = 'DEAD'
+    </update>
+
+    <select id="queryBacklogSnapshot" resultMap="OutboxBacklogSnapshotMap">
+        SELECT
+            COALESCE(SUM(CASE WHEN status = 'PENDING' AND next_attempt_at &lt;= #{now} THEN 1 ELSE 0 END), 0) AS pending_due_count,
+            COALESCE(SUM(CASE WHEN status = 'CLAIMED' AND lease_until &lt;= #{now} THEN 1 ELSE 0 END), 0) AS expired_lease_count,
+            COALESCE(SUM(CASE WHEN status = 'DEAD' THEN 1 ELSE 0 END), 0) AS dead_count
+        FROM outbox_event
+    </select>
+
+</mapper>

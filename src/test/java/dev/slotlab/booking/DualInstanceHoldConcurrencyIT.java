@@ -69,13 +69,7 @@ class DualInstanceHoldConcurrencyIT extends MySqlIntegrationTestBase {
             assertThat(port1).isNotEqualTo(port2);
 
             JdbcTemplate jdbc = app1.getBean(JdbcTemplate.class);
-            jdbc.execute("DELETE FROM expiry_failure");
-            jdbc.execute("DELETE FROM slot_claim");
-            jdbc.execute("DELETE FROM reservation");
-            jdbc.execute("DELETE FROM card_day");
-            jdbc.execute("DELETE FROM pool_day");
-            jdbc.execute("DELETE FROM gpu_card");
-            jdbc.execute("DELETE FROM lab_member");
+            clearAllBusinessTables(jdbc);
 
             // Seed 100 members, pool 2 with exactly ONE card (card 21)
             for (int m = 1001; m <= 1100; m++) {
