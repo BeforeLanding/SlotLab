@@ -1,0 +1,2098 @@
+{
+  "manifest": {
+    "git_commit": "a17721c",
+    "mode": "full",
+    "bench_days": [
+      "2026-12-21",
+      "2026-12-22",
+      "2026-12-23"
+    ],
+    "rounds": 3,
+    "warmup_seconds": 10,
+    "measure_seconds": 60,
+    "outage_pre_seconds": 30,
+    "outage_switch_seconds": 30,
+    "outage_stop_at_second": 5,
+    "read_rate": 120,
+    "write_rate": 6,
+    "hikari_max_pool": 16,
+    "max_concurrent_db_loads": 8,
+    "redis_timeout": "300ms",
+    "redis_connect_timeout": "300ms",
+    "ttl_ms": 10000,
+    "jitter_ms": 2000,
+    "seed": 20260401,
+    "topology": {
+      "mysql": "mysql:8.4 (2 CPU, 2g RAM, no host port)",
+      "redis": "redis:7.4-alpine (0.5 CPU, 256m RAM, no host port)",
+      "app1": "slotlab-cal-bench:local (1 CPU, 1g RAM, 127.0.0.1:18091)",
+      "app2": "slotlab-cal-bench:local (1 CPU, 1g RAM, 127.0.0.1:18092)"
+    },
+    "expected_windows": [
+      {
+        "group": "direct-db",
+        "round": 1,
+        "duration_seconds": 60,
+        "seed": 20260501,
+        "run_tag": "cal-r1",
+        "reconcile_required": true
+      },
+      {
+        "group": "hot-cache",
+        "round": 1,
+        "duration_seconds": 60,
+        "seed": 20260501,
+        "run_tag": "cal-r1",
+        "reconcile_required": true
+      },
+      {
+        "group": "outage-pre",
+        "round": 1,
+        "duration_seconds": 30,
+        "seed": 20260502,
+        "run_tag": "cal-r1-pre",
+        "reconcile_required": false
+      },
+      {
+        "group": "outage-switch",
+        "round": 1,
+        "duration_seconds": 30,
+        "seed": 20260503,
+        "run_tag": "cal-r1-switch",
+        "reconcile_required": true
+      },
+      {
+        "group": "outage-sustained",
+        "round": 1,
+        "duration_seconds": 60,
+        "seed": 20260501,
+        "run_tag": "cal-r1",
+        "reconcile_required": true
+      },
+      {
+        "group": "direct-db",
+        "round": 2,
+        "duration_seconds": 60,
+        "seed": 20260601,
+        "run_tag": "cal-r2",
+        "reconcile_required": true
+      },
+      {
+        "group": "hot-cache",
+        "round": 2,
+        "duration_seconds": 60,
+        "seed": 20260601,
+        "run_tag": "cal-r2",
+        "reconcile_required": true
+      },
+      {
+        "group": "outage-pre",
+        "round": 2,
+        "duration_seconds": 30,
+        "seed": 20260602,
+        "run_tag": "cal-r2-pre",
+        "reconcile_required": false
+      },
+      {
+        "group": "outage-switch",
+        "round": 2,
+        "duration_seconds": 30,
+        "seed": 20260603,
+        "run_tag": "cal-r2-switch",
+        "reconcile_required": true
+      },
+      {
+        "group": "outage-sustained",
+        "round": 2,
+        "duration_seconds": 60,
+        "seed": 20260601,
+        "run_tag": "cal-r2",
+        "reconcile_required": true
+      },
+      {
+        "group": "direct-db",
+        "round": 3,
+        "duration_seconds": 60,
+        "seed": 20260701,
+        "run_tag": "cal-r3",
+        "reconcile_required": true
+      },
+      {
+        "group": "hot-cache",
+        "round": 3,
+        "duration_seconds": 60,
+        "seed": 20260701,
+        "run_tag": "cal-r3",
+        "reconcile_required": true
+      },
+      {
+        "group": "outage-pre",
+        "round": 3,
+        "duration_seconds": 30,
+        "seed": 20260702,
+        "run_tag": "cal-r3-pre",
+        "reconcile_required": false
+      },
+      {
+        "group": "outage-switch",
+        "round": 3,
+        "duration_seconds": 30,
+        "seed": 20260703,
+        "run_tag": "cal-r3-switch",
+        "reconcile_required": true
+      },
+      {
+        "group": "outage-sustained",
+        "round": 3,
+        "duration_seconds": 60,
+        "seed": 20260701,
+        "run_tag": "cal-r3",
+        "reconcile_required": true
+      }
+    ],
+    "started_utc": "2026-12-20T13:34:01Z"
+  },
+  "all_valid": true,
+  "completeness_ok": true,
+  "completeness_errors": [],
+  "primary_parity_ok": true,
+  "parity_errors": [],
+  "groups": {
+    "direct-db": {
+      "valid_rounds": 3,
+      "total_rounds": 3,
+      "read_total_med": 7201.0,
+      "read_200_med": 7201.0,
+      "read_503_med": 0.0,
+      "read_other_sum": 0,
+      "read_timeout_sum": 0,
+      "dropped_iterations_med": 0.0,
+      "completion_ratio_med": 1.000138888888889,
+      "read_200_p50_med": 1.846227,
+      "read_200_p95_med": 3.041438,
+      "read_200_p99_med": 4.336186,
+      "read_503_p95_med": null,
+      "read_503_p99_med": null,
+      "write_hold_201_med": 360.0,
+      "write_hold_201_p95_med": 14.3768574,
+      "write_hold_201_p99_med": 20.95711919000002,
+      "write_cancel_200_med": 360.0,
+      "write_cancel_200_p95_med": 10.751011550000003,
+      "write_cancel_200_p99_med": 14.871558380000005,
+      "cache_hit_rate_med": 0.0,
+      "cache_hit_med": 0.0,
+      "cache_miss_med": 0.0,
+      "cache_coalesced_med": 0.0,
+      "cache_degraded_med": 0.0,
+      "cache_rejected_med": 0.0,
+      "cache_inv_ok_med": 0.0,
+      "cache_inv_err_med": 0.0,
+      "redis_err_get_med": 0.0,
+      "redis_err_del_med": 0.0,
+      "db_load_count_med": 7201.0,
+      "db_loads_per_read_med": 1.0,
+      "com_select_delta_med": 37089.0,
+      "com_select_per_read_med": 5.150534647965561,
+      "hikari_acq_mean_ms_med": 0.0008007945509060097,
+      "hikari_acq_max_ms_med": 6.101022,
+      "tomcat_busy_total_max_med": 4.0,
+      "tomcat_busy_total_p95_med": 4.0,
+      "hikari_active_max_med": 2.0,
+      "hikari_pending_max_med": 0.0
+    },
+    "hot-cache": {
+      "valid_rounds": 3,
+      "total_rounds": 3,
+      "read_total_med": 7200.0,
+      "read_200_med": 7200.0,
+      "read_503_med": 0.0,
+      "read_other_sum": 0,
+      "read_timeout_sum": 0,
+      "dropped_iterations_med": 0.0,
+      "completion_ratio_med": 1.0,
+      "read_200_p50_med": 1.797012,
+      "read_200_p95_med": 3.995705,
+      "read_200_p99_med": 6.951696,
+      "read_503_p95_med": null,
+      "read_503_p99_med": null,
+      "write_hold_201_med": 361.0,
+      "write_hold_201_p95_med": 17.625118,
+      "write_hold_201_p99_med": 26.800432599999866,
+      "write_cancel_200_med": 361.0,
+      "write_cancel_200_p95_med": 13.151049,
+      "write_cancel_200_p99_med": 19.167738799999984,
+      "cache_hit_rate_med": 0.9240277777777778,
+      "cache_hit_med": 6653.0,
+      "cache_miss_med": 546.0,
+      "cache_coalesced_med": 1.0,
+      "cache_degraded_med": 0.0,
+      "cache_rejected_med": 0.0,
+      "cache_inv_ok_med": 722.0,
+      "cache_inv_err_med": 0.0,
+      "redis_err_get_med": 0.0,
+      "redis_err_del_med": 0.0,
+      "db_load_count_med": 546.0,
+      "db_loads_per_read_med": 0.07583333333333334,
+      "com_select_delta_med": 17146.0,
+      "com_select_per_read_med": 2.381388888888889,
+      "hikari_acq_mean_ms_med": 0.02264048325673014,
+      "hikari_acq_max_ms_med": 34.914887,
+      "tomcat_busy_total_max_med": 4.0,
+      "tomcat_busy_total_p95_med": 3.0,
+      "hikari_active_max_med": 1.0,
+      "hikari_pending_max_med": 0.0
+    },
+    "outage-pre": {
+      "valid_rounds": 3,
+      "total_rounds": 3,
+      "read_total_med": 3601.0,
+      "read_200_med": 3601.0,
+      "read_503_med": 0.0,
+      "read_other_sum": 0,
+      "read_timeout_sum": 0,
+      "dropped_iterations_med": 0.0,
+      "completion_ratio_med": 1.0002777777777778,
+      "read_200_p50_med": 1.974283,
+      "read_200_p95_med": 3.656766,
+      "read_200_p99_med": 5.659316,
+      "read_503_p95_med": null,
+      "read_503_p99_med": null,
+      "write_hold_201_med": 181.0,
+      "write_hold_201_p95_med": 16.087398,
+      "write_hold_201_p99_med": 39.98917899999968,
+      "write_cancel_200_med": 181.0,
+      "write_cancel_200_p95_med": 11.465269349999994,
+      "write_cancel_200_p99_med": 17.119228199999963,
+      "cache_hit_rate_med": 0.9266870313801722,
+      "cache_hit_med": 3337.0,
+      "cache_miss_med": 264.0,
+      "cache_coalesced_med": 0.0,
+      "cache_degraded_med": 0.0,
+      "cache_rejected_med": 0.0,
+      "cache_inv_ok_med": 362.0,
+      "cache_inv_err_med": 0.0,
+      "redis_err_get_med": 0.0,
+      "redis_err_del_med": 0.0,
+      "db_load_count_med": 264.0,
+      "db_loads_per_read_med": 0.07331296861982782,
+      "com_select_delta_med": 8558.0,
+      "com_select_per_read_med": 2.376562066092752,
+      "hikari_acq_mean_ms_med": 0.02167563202247192,
+      "hikari_acq_max_ms_med": 58.686814,
+      "tomcat_busy_total_max_med": 3.0,
+      "tomcat_busy_total_p95_med": 3.0,
+      "hikari_active_max_med": 1.0,
+      "hikari_pending_max_med": 0.0
+    },
+    "outage-switch": {
+      "valid_rounds": 3,
+      "total_rounds": 3,
+      "read_total_med": 3601.0,
+      "read_200_med": 3601.0,
+      "read_503_med": 0.0,
+      "read_other_sum": 0,
+      "read_timeout_sum": 0,
+      "dropped_iterations_med": 0.0,
+      "completion_ratio_med": 1.0002777777777778,
+      "read_200_p50_med": 302.094552,
+      "read_200_p95_med": 302.891707,
+      "read_200_p99_med": 304.556309,
+      "read_503_p95_med": null,
+      "read_503_p99_med": null,
+      "write_hold_201_med": 181.0,
+      "write_hold_201_p95_med": 311.048933,
+      "write_hold_201_p99_med": 315.73045139999994,
+      "write_cancel_200_med": 181.0,
+      "write_cancel_200_p95_med": 309.297289,
+      "write_cancel_200_p99_med": 310.5485238,
+      "cache_hit_rate_med": 0.1524576506525965,
+      "cache_hit_med": 549.0,
+      "cache_miss_med": 45.0,
+      "cache_coalesced_med": 3.0,
+      "cache_degraded_med": 3001.0,
+      "cache_rejected_med": 0.0,
+      "cache_inv_ok_med": 60.0,
+      "cache_inv_err_med": 302.0,
+      "redis_err_get_med": 3003.0,
+      "redis_err_del_med": 302.0,
+      "db_load_count_med": 3049.0,
+      "db_loads_per_read_med": 0.8467092474312691,
+      "com_select_delta_med": 16916.0,
+      "com_select_per_read_med": 4.69758400444321,
+      "hikari_acq_mean_ms_med": 0.004384363636363632,
+      "hikari_acq_max_ms_med": 58.686814,
+      "tomcat_busy_total_max_med": 43.0,
+      "tomcat_busy_total_p95_med": 43.0,
+      "hikari_active_max_med": 1.0,
+      "hikari_pending_max_med": 0.0
+    },
+    "outage-sustained": {
+      "valid_rounds": 3,
+      "total_rounds": 3,
+      "read_total_med": 7201.0,
+      "read_200_med": 7201.0,
+      "read_503_med": 0.0,
+      "read_other_sum": 0,
+      "read_timeout_sum": 0,
+      "dropped_iterations_med": 0.0,
+      "completion_ratio_med": 1.000138888888889,
+      "read_200_p50_med": 301.935859,
+      "read_200_p95_med": 302.799872,
+      "read_200_p99_med": 304.005374,
+      "read_503_p95_med": null,
+      "read_503_p99_med": null,
+      "write_hold_201_med": 361.0,
+      "write_hold_201_p95_med": 310.764441,
+      "write_hold_201_p99_med": 314.0940196,
+      "write_cancel_200_med": 361.0,
+      "write_cancel_200_p95_med": 308.765523,
+      "write_cancel_200_p99_med": 311.87017579999997,
+      "cache_hit_rate_med": 0.0,
+      "cache_hit_med": 0.0,
+      "cache_miss_med": 0.0,
+      "cache_coalesced_med": 2.0,
+      "cache_degraded_med": 7199.0,
+      "cache_rejected_med": 0.0,
+      "cache_inv_ok_med": 0.0,
+      "cache_inv_err_med": 722.0,
+      "redis_err_get_med": 7201.0,
+      "redis_err_del_med": 722.0,
+      "db_load_count_med": 7199.0,
+      "db_loads_per_read_med": 0.9997222607971115,
+      "com_select_delta_med": 37106.0,
+      "com_select_per_read_med": 5.152895431190112,
+      "hikari_acq_mean_ms_med": 0.0033788675507477753,
+      "hikari_acq_max_ms_med": 58.686814,
+      "tomcat_busy_total_max_med": 43.0,
+      "tomcat_busy_total_p95_med": 43.0,
+      "hikari_active_max_med": 2.0,
+      "hikari_pending_max_med": 0.0
+    }
+  },
+  "comparisons": {
+    "calendar_db_load_reduction_rate": 0.9241666666666667,
+    "mysql_com_select_reduction_rate": 0.5376423902265122,
+    "outage_extra_read_200_p95_vs_hot_ms": 298.804167,
+    "outage_extra_read_200_p99_vs_hot_ms": 297.053678,
+    "outage_extra_read_200_p95_vs_direct_ms": 299.75843399999997,
+    "outage_extra_hold_201_p95_vs_hot_ms": 293.139323,
+    "outage_extra_hold_201_p99_vs_hot_ms": 287.2935870000002,
+    "outage_extra_cancel_200_p95_vs_hot_ms": 295.614474,
+    "outage_extra_cancel_200_p99_vs_hot_ms": 292.702437
+  },
+  "windows": [
+    {
+      "group": "direct-db",
+      "round": 1,
+      "valid": true,
+      "issues": [],
+      "reconcile_java_ok": true,
+      "reconcile_sql_ok": true,
+      "fingerprint": {
+        "seed": 20260501,
+        "run_tag": "cal-r1",
+        "read_rate": 120,
+        "write_rate": 6,
+        "duration": "60s",
+        "bench_days": [
+          "2026-12-21",
+          "2026-12-22",
+          "2026-12-23"
+        ]
+      },
+      "outage_event": null,
+      "reads": {
+        "total": 7201,
+        "status_200": 7201,
+        "status_503": 0,
+        "status_other": 0,
+        "timeout": 0,
+        "dropped_iterations": 0,
+        "completion_ratio": 1.000138888888889,
+        "latency_200_ms": {
+          "count": 7201,
+          "avg": 1.9396123570337511,
+          "med": 1.787667,
+          "p95": 2.86488,
+          "p99": 3.939078,
+          "max": 54.958563
+        },
+        "latency_503_ms": {
+          "count": 0,
+          "avg": null,
+          "med": null,
+          "p95": null,
+          "p99": null,
+          "max": null
+        }
+      },
+      "writes": {
+        "hold_201": 360,
+        "hold_409": 0,
+        "hold_503": 0,
+        "hold_other": 0,
+        "hold_timeout": 0,
+        "hold_201_ms": {
+          "count": 360,
+          "avg": 9.037287622222214,
+          "med": 8.5150735,
+          "p95": 11.48107355,
+          "p99": 16.020359740000046,
+          "max": 51.573935
+        },
+        "cancel_200": 360,
+        "cancel_other": 0,
+        "cancel_timeout": 0,
+        "cancel_200_ms": {
+          "count": 360,
+          "avg": 7.2462146805555525,
+          "med": 6.762541,
+          "p95": 9.8944892,
+          "p99": 12.590474790000005,
+          "max": 65.730586
+        }
+      },
+      "cache": {
+        "requests_total": 7201,
+        "hit": 0,
+        "miss": 0,
+        "coalesced": 0,
+        "degraded_db": 0,
+        "rejected_overload": 0,
+        "bypass": 7201,
+        "hit_rate": 0.0,
+        "invalidation_ok": 0,
+        "invalidation_error": 0,
+        "redis_errors": {
+          "get": 0,
+          "set": 0,
+          "del": 0,
+          "decode": 0
+        }
+      },
+      "database": {
+        "calendar_db_load_count": 7201,
+        "db_loads_per_read": 1.0,
+        "com_select_delta": 37089,
+        "com_select_per_read": 5.150534647965561,
+        "questions_delta": 41076,
+        "hikari_acquire_count": 30684,
+        "hikari_acquire_mean_ms": 0.0008007945509060097,
+        "hikari_acquire_max_ms": 0.844356
+      },
+      "runtime": {
+        "present": true,
+        "samples_total": 54,
+        "valid_samples": 54,
+        "scrape_errors": 0,
+        "tomcat_max_per_instance": 200.0,
+        "tomcat_busy_app1_max": 2.0,
+        "tomcat_busy_app2_max": 3.0,
+        "tomcat_busy_total_max": 5.0,
+        "tomcat_busy_total_p95": 4.0,
+        "hikari_active_per_instance_max": 2.0,
+        "hikari_pending_per_instance_max": 0.0
+      }
+    },
+    {
+      "group": "hot-cache",
+      "round": 1,
+      "valid": true,
+      "issues": [],
+      "reconcile_java_ok": true,
+      "reconcile_sql_ok": true,
+      "fingerprint": {
+        "seed": 20260501,
+        "run_tag": "cal-r1",
+        "read_rate": 120,
+        "write_rate": 6,
+        "duration": "60s",
+        "bench_days": [
+          "2026-12-21",
+          "2026-12-22",
+          "2026-12-23"
+        ]
+      },
+      "outage_event": null,
+      "reads": {
+        "total": 7200,
+        "status_200": 7200,
+        "status_503": 0,
+        "status_other": 0,
+        "timeout": 0,
+        "dropped_iterations": 0,
+        "completion_ratio": 1.0,
+        "latency_200_ms": {
+          "count": 7200,
+          "avg": 2.731999390694441,
+          "med": 2.3101469999999997,
+          "p95": 4.813298599999995,
+          "p99": 9.429634050000013,
+          "max": 76.960505
+        },
+        "latency_503_ms": {
+          "count": 0,
+          "avg": null,
+          "med": null,
+          "p95": null,
+          "p99": null,
+          "max": null
+        }
+      },
+      "writes": {
+        "hold_201": 361,
+        "hold_409": 0,
+        "hold_503": 0,
+        "hold_other": 0,
+        "hold_timeout": 0,
+        "hold_201_ms": {
+          "count": 361,
+          "avg": 13.864724127423827,
+          "med": 11.69269,
+          "p95": 20.244136,
+          "p99": 32.93951999999972,
+          "max": 293.46389
+        },
+        "cancel_200": 361,
+        "cancel_other": 0,
+        "cancel_timeout": 0,
+        "cancel_200_ms": {
+          "count": 361,
+          "avg": 10.09769294459834,
+          "med": 9.225309,
+          "p95": 14.854246,
+          "p99": 20.800748799999997,
+          "max": 93.347211
+        }
+      },
+      "cache": {
+        "requests_total": 7200,
+        "hit": 6653,
+        "miss": 546,
+        "coalesced": 1,
+        "degraded_db": 0,
+        "rejected_overload": 0,
+        "bypass": 0,
+        "hit_rate": 0.9240277777777778,
+        "invalidation_ok": 722,
+        "invalidation_error": 0,
+        "redis_errors": {
+          "get": 0,
+          "set": 0,
+          "del": 0,
+          "decode": 0
+        }
+      },
+      "database": {
+        "calendar_db_load_count": 546,
+        "db_loads_per_read": 0.07583333333333334,
+        "com_select_delta": 17146,
+        "com_select_per_read": 2.381388888888889,
+        "questions_delta": 21146,
+        "hikari_acquire_count": 10727,
+        "hikari_acquire_mean_ms": 0.03641368779714739,
+        "hikari_acquire_max_ms": 34.914887
+      },
+      "runtime": {
+        "present": true,
+        "samples_total": 52,
+        "valid_samples": 52,
+        "scrape_errors": 0,
+        "tomcat_max_per_instance": 200.0,
+        "tomcat_busy_app1_max": 2.0,
+        "tomcat_busy_app2_max": 2.0,
+        "tomcat_busy_total_max": 4.0,
+        "tomcat_busy_total_p95": 3.0,
+        "hikari_active_per_instance_max": 1.0,
+        "hikari_pending_per_instance_max": 0.0
+      }
+    },
+    {
+      "group": "outage-pre",
+      "round": 1,
+      "valid": true,
+      "issues": [],
+      "reconcile_java_ok": true,
+      "reconcile_sql_ok": true,
+      "fingerprint": {
+        "seed": 20260502,
+        "run_tag": "cal-r1-pre",
+        "read_rate": 120,
+        "write_rate": 6,
+        "duration": "30s",
+        "bench_days": [
+          "2026-12-21",
+          "2026-12-22",
+          "2026-12-23"
+        ]
+      },
+      "outage_event": null,
+      "reads": {
+        "total": 3601,
+        "status_200": 3601,
+        "status_503": 0,
+        "status_other": 0,
+        "timeout": 0,
+        "dropped_iterations": 0,
+        "completion_ratio": 1.0002777777777778,
+        "latency_200_ms": {
+          "count": 3601,
+          "avg": 2.1277283468481,
+          "med": 1.929159,
+          "p95": 3.353771,
+          "p99": 4.656605,
+          "max": 53.08927
+        },
+        "latency_503_ms": {
+          "count": 0,
+          "avg": null,
+          "med": null,
+          "p95": null,
+          "p99": null,
+          "max": null
+        }
+      },
+      "writes": {
+        "hold_201": 180,
+        "hold_409": 0,
+        "hold_503": 0,
+        "hold_other": 0,
+        "hold_timeout": 0,
+        "hold_201_ms": {
+          "count": 180,
+          "avg": 11.467735466666669,
+          "med": 10.318054,
+          "p95": 14.695263349999994,
+          "p99": 28.45460138000037,
+          "max": 87.823897
+        },
+        "cancel_200": 180,
+        "cancel_other": 0,
+        "cancel_timeout": 0,
+        "cancel_200_ms": {
+          "count": 180,
+          "avg": 8.576307422222222,
+          "med": 8.1684865,
+          "p95": 11.465269349999994,
+          "p99": 15.685903710000026,
+          "max": 19.440202
+        }
+      },
+      "cache": {
+        "requests_total": 3601,
+        "hit": 3333,
+        "miss": 268,
+        "coalesced": 0,
+        "degraded_db": 0,
+        "rejected_overload": 0,
+        "bypass": 0,
+        "hit_rate": 0.9255762288253263,
+        "invalidation_ok": 360,
+        "invalidation_error": 0,
+        "redis_errors": {
+          "get": 0,
+          "set": 0,
+          "del": 0,
+          "decode": 0
+        }
+      },
+      "database": {
+        "calendar_db_load_count": 268,
+        "db_loads_per_read": 0.0744237711746737,
+        "com_select_delta": 8550,
+        "com_select_per_read": 2.3743404609830603,
+        "questions_delta": 10547,
+        "hikari_acquire_count": 5347,
+        "hikari_acquire_mean_ms": 0.028849238077426596,
+        "hikari_acquire_max_ms": 49.886245
+      },
+      "runtime": {
+        "present": true,
+        "samples_total": 25,
+        "valid_samples": 25,
+        "scrape_errors": 0,
+        "tomcat_max_per_instance": 200.0,
+        "tomcat_busy_app1_max": 2.0,
+        "tomcat_busy_app2_max": 2.0,
+        "tomcat_busy_total_max": 3.0,
+        "tomcat_busy_total_p95": 3.0,
+        "hikari_active_per_instance_max": 1.0,
+        "hikari_pending_per_instance_max": 0.0
+      }
+    },
+    {
+      "group": "outage-switch",
+      "round": 1,
+      "valid": true,
+      "issues": [],
+      "reconcile_java_ok": true,
+      "reconcile_sql_ok": true,
+      "fingerprint": {
+        "seed": 20260503,
+        "run_tag": "cal-r1-switch",
+        "read_rate": 120,
+        "write_rate": 6,
+        "duration": "30s",
+        "bench_days": [
+          "2026-12-21",
+          "2026-12-22",
+          "2026-12-23"
+        ]
+      },
+      "outage_event": {
+        "action": "docker stop slotlab-cal-redis",
+        "delay_seconds": 5,
+        "stop_started_utc": "2026-12-20T13:38:21.385Z",
+        "stop_completed_utc": "2026-12-20T13:38:21.659Z",
+        "exit_code": 0
+      },
+      "reads": {
+        "total": 3601,
+        "status_200": 3601,
+        "status_503": 0,
+        "status_other": 0,
+        "timeout": 0,
+        "dropped_iterations": 0,
+        "completion_ratio": 1.0002777777777778,
+        "latency_200_ms": {
+          "count": 3601,
+          "avg": 252.86237633740626,
+          "med": 302.094552,
+          "p95": 302.891707,
+          "p99": 303.805334,
+          "max": 337.805962
+        },
+        "latency_503_ms": {
+          "count": 0,
+          "avg": null,
+          "med": null,
+          "p95": null,
+          "p99": null,
+          "max": null
+        }
+      },
+      "writes": {
+        "hold_201": 181,
+        "hold_409": 0,
+        "hold_503": 0,
+        "hold_other": 0,
+        "hold_timeout": 0,
+        "hold_201_ms": {
+          "count": 181,
+          "avg": 258.8250386906078,
+          "med": 307.50375,
+          "p95": 311.048933,
+          "p99": 318.82945659999996,
+          "max": 324.544472
+        },
+        "cancel_200": 181,
+        "cancel_other": 0,
+        "cancel_timeout": 0,
+        "cancel_200_ms": {
+          "count": 181,
+          "avg": 257.13061832044207,
+          "med": 306.412234,
+          "p95": 308.164466,
+          "p99": 309.711896,
+          "max": 311.918855
+        }
+      },
+      "cache": {
+        "requests_total": 3601,
+        "hit": 547,
+        "miss": 45,
+        "coalesced": 3,
+        "degraded_db": 3006,
+        "rejected_overload": 0,
+        "bypass": 0,
+        "hit_rate": 0.15190224937517358,
+        "invalidation_ok": 60,
+        "invalidation_error": 302,
+        "redis_errors": {
+          "get": 3008,
+          "set": 0,
+          "del": 302,
+          "decode": 0
+        }
+      },
+      "database": {
+        "calendar_db_load_count": 3051,
+        "db_loads_per_read": 0.847264648708692,
+        "com_select_delta": 16922,
+        "com_select_per_read": 4.699250208275479,
+        "questions_delta": 18931,
+        "hikari_acquire_count": 13699,
+        "hikari_acquire_mean_ms": 0.005215426235491642,
+        "hikari_acquire_max_ms": 49.886245
+      },
+      "runtime": {
+        "present": true,
+        "samples_total": 26,
+        "valid_samples": 26,
+        "scrape_errors": 0,
+        "tomcat_max_per_instance": 200.0,
+        "tomcat_busy_app1_max": 22.0,
+        "tomcat_busy_app2_max": 22.0,
+        "tomcat_busy_total_max": 43.0,
+        "tomcat_busy_total_p95": 43.0,
+        "hikari_active_per_instance_max": 2.0,
+        "hikari_pending_per_instance_max": 0.0
+      }
+    },
+    {
+      "group": "outage-sustained",
+      "round": 1,
+      "valid": true,
+      "issues": [],
+      "reconcile_java_ok": true,
+      "reconcile_sql_ok": true,
+      "fingerprint": {
+        "seed": 20260501,
+        "run_tag": "cal-r1",
+        "read_rate": 120,
+        "write_rate": 6,
+        "duration": "60s",
+        "bench_days": [
+          "2026-12-21",
+          "2026-12-22",
+          "2026-12-23"
+        ]
+      },
+      "outage_event": null,
+      "reads": {
+        "total": 7201,
+        "status_200": 7201,
+        "status_503": 0,
+        "status_other": 0,
+        "timeout": 0,
+        "dropped_iterations": 0,
+        "completion_ratio": 1.000138888888889,
+        "latency_200_ms": {
+          "count": 7201,
+          "avg": 302.0838015842243,
+          "med": 301.935859,
+          "p95": 303.130724,
+          "p99": 304.612757,
+          "max": 319.796943
+        },
+        "latency_503_ms": {
+          "count": 0,
+          "avg": null,
+          "med": null,
+          "p95": null,
+          "p99": null,
+          "max": null
+        }
+      },
+      "writes": {
+        "hold_201": 361,
+        "hold_409": 0,
+        "hold_503": 0,
+        "hold_other": 0,
+        "hold_timeout": 0,
+        "hold_201_ms": {
+          "count": 361,
+          "avg": 308.30340779501387,
+          "med": 307.85822,
+          "p95": 311.843692,
+          "p99": 315.167233,
+          "max": 319.439316
+        },
+        "cancel_200": 361,
+        "cancel_other": 0,
+        "cancel_timeout": 0,
+        "cancel_200_ms": {
+          "count": 361,
+          "avg": 307.2345129418283,
+          "med": 306.861032,
+          "p95": 309.911104,
+          "p99": 313.300636,
+          "max": 322.75364
+        }
+      },
+      "cache": {
+        "requests_total": 7201,
+        "hit": 0,
+        "miss": 0,
+        "coalesced": 3,
+        "degraded_db": 7198,
+        "rejected_overload": 0,
+        "bypass": 0,
+        "hit_rate": 0.0,
+        "invalidation_ok": 0,
+        "invalidation_error": 722,
+        "redis_errors": {
+          "get": 7201,
+          "set": 0,
+          "del": 722,
+          "decode": 0
+        }
+      },
+      "database": {
+        "calendar_db_load_count": 7198,
+        "db_loads_per_read": 0.9995833911956673,
+        "com_select_delta": 37103,
+        "com_select_per_read": 5.152478822385779,
+        "questions_delta": 41103,
+        "hikari_acquire_count": 30688,
+        "hikari_acquire_mean_ms": 0.004378661496350366,
+        "hikari_acquire_max_ms": 49.886245
+      },
+      "runtime": {
+        "present": true,
+        "samples_total": 54,
+        "valid_samples": 54,
+        "scrape_errors": 0,
+        "tomcat_max_per_instance": 200.0,
+        "tomcat_busy_app1_max": 22.0,
+        "tomcat_busy_app2_max": 22.0,
+        "tomcat_busy_total_max": 43.0,
+        "tomcat_busy_total_p95": 43.0,
+        "hikari_active_per_instance_max": 2.0,
+        "hikari_pending_per_instance_max": 0.0
+      }
+    },
+    {
+      "group": "direct-db",
+      "round": 2,
+      "valid": true,
+      "issues": [],
+      "reconcile_java_ok": true,
+      "reconcile_sql_ok": true,
+      "fingerprint": {
+        "seed": 20260601,
+        "run_tag": "cal-r2",
+        "read_rate": 120,
+        "write_rate": 6,
+        "duration": "60s",
+        "bench_days": [
+          "2026-12-21",
+          "2026-12-22",
+          "2026-12-23"
+        ]
+      },
+      "outage_event": null,
+      "reads": {
+        "total": 7201,
+        "status_200": 7201,
+        "status_503": 0,
+        "status_other": 0,
+        "timeout": 0,
+        "dropped_iterations": 0,
+        "completion_ratio": 1.000138888888889,
+        "latency_200_ms": {
+          "count": 7201,
+          "avg": 2.011305878211358,
+          "med": 1.846227,
+          "p95": 3.041438,
+          "p99": 4.336186,
+          "max": 38.38868
+        },
+        "latency_503_ms": {
+          "count": 0,
+          "avg": null,
+          "med": null,
+          "p95": null,
+          "p99": null,
+          "max": null
+        }
+      },
+      "writes": {
+        "hold_201": 360,
+        "hold_409": 0,
+        "hold_503": 0,
+        "hold_other": 0,
+        "hold_timeout": 0,
+        "hold_201_ms": {
+          "count": 360,
+          "avg": 9.775486058333328,
+          "med": 9.0490445,
+          "p95": 14.3768574,
+          "p99": 20.95711919000002,
+          "max": 49.811364
+        },
+        "cancel_200": 360,
+        "cancel_other": 0,
+        "cancel_timeout": 0,
+        "cancel_200_ms": {
+          "count": 360,
+          "avg": 7.443566519444445,
+          "med": 7.0212415,
+          "p95": 10.751011550000003,
+          "p99": 14.871558380000005,
+          "max": 20.418272
+        }
+      },
+      "cache": {
+        "requests_total": 7201,
+        "hit": 0,
+        "miss": 0,
+        "coalesced": 0,
+        "degraded_db": 0,
+        "rejected_overload": 0,
+        "bypass": 7201,
+        "hit_rate": 0.0,
+        "invalidation_ok": 0,
+        "invalidation_error": 0,
+        "redis_errors": {
+          "get": 0,
+          "set": 0,
+          "del": 0,
+          "decode": 0
+        }
+      },
+      "database": {
+        "calendar_db_load_count": 7201,
+        "db_loads_per_read": 1.0,
+        "com_select_delta": 37089,
+        "com_select_per_read": 5.150534647965561,
+        "questions_delta": 41076,
+        "hikari_acquire_count": 30686,
+        "hikari_acquire_mean_ms": 0.0007255728345173696,
+        "hikari_acquire_max_ms": 65.02717
+      },
+      "runtime": {
+        "present": true,
+        "samples_total": 54,
+        "valid_samples": 54,
+        "scrape_errors": 0,
+        "tomcat_max_per_instance": 200.0,
+        "tomcat_busy_app1_max": 3.0,
+        "tomcat_busy_app2_max": 2.0,
+        "tomcat_busy_total_max": 4.0,
+        "tomcat_busy_total_p95": 4.0,
+        "hikari_active_per_instance_max": 2.0,
+        "hikari_pending_per_instance_max": 0.0
+      }
+    },
+    {
+      "group": "hot-cache",
+      "round": 2,
+      "valid": true,
+      "issues": [],
+      "reconcile_java_ok": true,
+      "reconcile_sql_ok": true,
+      "fingerprint": {
+        "seed": 20260601,
+        "run_tag": "cal-r2",
+        "read_rate": 120,
+        "write_rate": 6,
+        "duration": "60s",
+        "bench_days": [
+          "2026-12-21",
+          "2026-12-22",
+          "2026-12-23"
+        ]
+      },
+      "outage_event": null,
+      "reads": {
+        "total": 7200,
+        "status_200": 7200,
+        "status_503": 0,
+        "status_other": 0,
+        "timeout": 0,
+        "dropped_iterations": 0,
+        "completion_ratio": 1.0,
+        "latency_200_ms": {
+          "count": 7200,
+          "avg": 1.9889107349999933,
+          "med": 1.7750275,
+          "p95": 3.2477513999999967,
+          "p99": 4.96270376000002,
+          "max": 59.243439
+        },
+        "latency_503_ms": {
+          "count": 0,
+          "avg": null,
+          "med": null,
+          "p95": null,
+          "p99": null,
+          "max": null
+        }
+      },
+      "writes": {
+        "hold_201": 360,
+        "hold_409": 0,
+        "hold_503": 0,
+        "hold_other": 0,
+        "hold_timeout": 0,
+        "hold_201_ms": {
+          "count": 360,
+          "avg": 10.903487869444442,
+          "med": 10.167738,
+          "p95": 14.476639300000004,
+          "p99": 21.162450850000045,
+          "max": 84.946357
+        },
+        "cancel_200": 360,
+        "cancel_other": 0,
+        "cancel_timeout": 0,
+        "cancel_200_ms": {
+          "count": 360,
+          "avg": 8.324655200000002,
+          "med": 7.947183000000001,
+          "p95": 11.14281285,
+          "p99": 14.873656950000074,
+          "max": 28.340369
+        }
+      },
+      "cache": {
+        "requests_total": 7200,
+        "hit": 6673,
+        "miss": 525,
+        "coalesced": 2,
+        "degraded_db": 0,
+        "rejected_overload": 0,
+        "bypass": 0,
+        "hit_rate": 0.9268055555555555,
+        "invalidation_ok": 720,
+        "invalidation_error": 0,
+        "redis_errors": {
+          "get": 0,
+          "set": 0,
+          "del": 0,
+          "decode": 0
+        }
+      },
+      "database": {
+        "calendar_db_load_count": 525,
+        "db_loads_per_read": 0.07291666666666667,
+        "com_select_delta": 17060,
+        "com_select_per_read": 2.3694444444444445,
+        "questions_delta": 21049,
+        "hikari_acquire_count": 10661,
+        "hikari_acquire_mean_ms": 0.02264048325673014,
+        "hikari_acquire_max_ms": 35.513176
+      },
+      "runtime": {
+        "present": true,
+        "samples_total": 54,
+        "valid_samples": 54,
+        "scrape_errors": 0,
+        "tomcat_max_per_instance": 200.0,
+        "tomcat_busy_app1_max": 3.0,
+        "tomcat_busy_app2_max": 2.0,
+        "tomcat_busy_total_max": 4.0,
+        "tomcat_busy_total_p95": 3.0,
+        "hikari_active_per_instance_max": 1.0,
+        "hikari_pending_per_instance_max": 0.0
+      }
+    },
+    {
+      "group": "outage-pre",
+      "round": 2,
+      "valid": true,
+      "issues": [],
+      "reconcile_java_ok": true,
+      "reconcile_sql_ok": true,
+      "fingerprint": {
+        "seed": 20260602,
+        "run_tag": "cal-r2-pre",
+        "read_rate": 120,
+        "write_rate": 6,
+        "duration": "30s",
+        "bench_days": [
+          "2026-12-21",
+          "2026-12-22",
+          "2026-12-23"
+        ]
+      },
+      "outage_event": null,
+      "reads": {
+        "total": 3601,
+        "status_200": 3601,
+        "status_503": 0,
+        "status_other": 0,
+        "timeout": 0,
+        "dropped_iterations": 0,
+        "completion_ratio": 1.0002777777777778,
+        "latency_200_ms": {
+          "count": 3601,
+          "avg": 2.3039254282143826,
+          "med": 2.033013,
+          "p95": 3.656766,
+          "p99": 5.659316,
+          "max": 57.059878
+        },
+        "latency_503_ms": {
+          "count": 0,
+          "avg": null,
+          "med": null,
+          "p95": null,
+          "p99": null,
+          "max": null
+        }
+      },
+      "writes": {
+        "hold_201": 181,
+        "hold_409": 0,
+        "hold_503": 0,
+        "hold_other": 0,
+        "hold_timeout": 0,
+        "hold_201_ms": {
+          "count": 181,
+          "avg": 11.927339972375696,
+          "med": 10.877885,
+          "p95": 16.087398,
+          "p99": 41.33707979999978,
+          "max": 71.647364
+        },
+        "cancel_200": 181,
+        "cancel_other": 0,
+        "cancel_timeout": 0,
+        "cancel_200_ms": {
+          "count": 181,
+          "avg": 9.168565834254146,
+          "med": 8.524704,
+          "p95": 11.312196,
+          "p99": 17.119228199999963,
+          "max": 64.971901
+        }
+      },
+      "cache": {
+        "requests_total": 3601,
+        "hit": 3337,
+        "miss": 264,
+        "coalesced": 0,
+        "degraded_db": 0,
+        "rejected_overload": 0,
+        "bypass": 0,
+        "hit_rate": 0.9266870313801722,
+        "invalidation_ok": 362,
+        "invalidation_error": 0,
+        "redis_errors": {
+          "get": 0,
+          "set": 0,
+          "del": 0,
+          "decode": 0
+        }
+      },
+      "database": {
+        "calendar_db_load_count": 264,
+        "db_loads_per_read": 0.07331296861982782,
+        "com_select_delta": 8561,
+        "com_select_per_read": 2.3773951680088863,
+        "questions_delta": 10570,
+        "hikari_acquire_count": 5340,
+        "hikari_acquire_mean_ms": 0.02167563202247192,
+        "hikari_acquire_max_ms": 83.473686
+      },
+      "runtime": {
+        "present": true,
+        "samples_total": 25,
+        "valid_samples": 25,
+        "scrape_errors": 0,
+        "tomcat_max_per_instance": 200.0,
+        "tomcat_busy_app1_max": 1.0,
+        "tomcat_busy_app2_max": 2.0,
+        "tomcat_busy_total_max": 3.0,
+        "tomcat_busy_total_p95": 3.0,
+        "hikari_active_per_instance_max": 1.0,
+        "hikari_pending_per_instance_max": 0.0
+      }
+    },
+    {
+      "group": "outage-switch",
+      "round": 2,
+      "valid": true,
+      "issues": [],
+      "reconcile_java_ok": true,
+      "reconcile_sql_ok": true,
+      "fingerprint": {
+        "seed": 20260603,
+        "run_tag": "cal-r2-switch",
+        "read_rate": 120,
+        "write_rate": 6,
+        "duration": "30s",
+        "bench_days": [
+          "2026-12-21",
+          "2026-12-22",
+          "2026-12-23"
+        ]
+      },
+      "outage_event": {
+        "action": "docker stop slotlab-cal-redis",
+        "delay_seconds": 5,
+        "stop_started_utc": "2026-12-20T13:44:17.232Z",
+        "stop_completed_utc": "2026-12-20T13:44:17.543Z",
+        "exit_code": 0
+      },
+      "reads": {
+        "total": 3601,
+        "status_200": 3601,
+        "status_503": 0,
+        "status_other": 0,
+        "timeout": 0,
+        "dropped_iterations": 0,
+        "completion_ratio": 1.0002777777777778,
+        "latency_200_ms": {
+          "count": 3601,
+          "avg": 252.4944939069702,
+          "med": 302.177746,
+          "p95": 303.230241,
+          "p99": 307.826798,
+          "max": 341.843505
+        },
+        "latency_503_ms": {
+          "count": 0,
+          "avg": null,
+          "med": null,
+          "p95": null,
+          "p99": null,
+          "max": null
+        }
+      },
+      "writes": {
+        "hold_201": 181,
+        "hold_409": 0,
+        "hold_503": 0,
+        "hold_other": 0,
+        "hold_timeout": 0,
+        "hold_201_ms": {
+          "count": 181,
+          "avg": 258.8715813259668,
+          "med": 307.700424,
+          "p95": 311.573776,
+          "p99": 315.73045139999994,
+          "max": 323.88115
+        },
+        "cancel_200": 181,
+        "cancel_other": 0,
+        "cancel_timeout": 0,
+        "cancel_200_ms": {
+          "count": 181,
+          "avg": 257.52682316022106,
+          "med": 306.426333,
+          "p95": 309.466232,
+          "p99": 312.31523119999997,
+          "max": 348.92986
+        }
+      },
+      "cache": {
+        "requests_total": 3601,
+        "hit": 549,
+        "miss": 49,
+        "coalesced": 3,
+        "degraded_db": 3000,
+        "rejected_overload": 0,
+        "bypass": 0,
+        "hit_rate": 0.1524576506525965,
+        "invalidation_ok": 60,
+        "invalidation_error": 302,
+        "redis_errors": {
+          "get": 3003,
+          "set": 0,
+          "del": 302,
+          "decode": 0
+        }
+      },
+      "database": {
+        "calendar_db_load_count": 3049,
+        "db_loads_per_read": 0.8467092474312691,
+        "com_select_delta": 16916,
+        "com_select_per_read": 4.69758400444321,
+        "questions_delta": 18925,
+        "hikari_acquire_count": 13695,
+        "hikari_acquire_mean_ms": 0.004384363636363632,
+        "hikari_acquire_max_ms": 83.473686
+      },
+      "runtime": {
+        "present": true,
+        "samples_total": 26,
+        "valid_samples": 26,
+        "scrape_errors": 0,
+        "tomcat_max_per_instance": 200.0,
+        "tomcat_busy_app1_max": 22.0,
+        "tomcat_busy_app2_max": 22.0,
+        "tomcat_busy_total_max": 44.0,
+        "tomcat_busy_total_p95": 43.0,
+        "hikari_active_per_instance_max": 1.0,
+        "hikari_pending_per_instance_max": 0.0
+      }
+    },
+    {
+      "group": "outage-sustained",
+      "round": 2,
+      "valid": true,
+      "issues": [],
+      "reconcile_java_ok": true,
+      "reconcile_sql_ok": true,
+      "fingerprint": {
+        "seed": 20260601,
+        "run_tag": "cal-r2",
+        "read_rate": 120,
+        "write_rate": 6,
+        "duration": "60s",
+        "bench_days": [
+          "2026-12-21",
+          "2026-12-22",
+          "2026-12-23"
+        ]
+      },
+      "outage_event": null,
+      "reads": {
+        "total": 7201,
+        "status_200": 7201,
+        "status_503": 0,
+        "status_other": 0,
+        "timeout": 0,
+        "dropped_iterations": 0,
+        "completion_ratio": 1.000138888888889,
+        "latency_200_ms": {
+          "count": 7201,
+          "avg": 302.04500755492313,
+          "med": 301.939735,
+          "p95": 302.799872,
+          "p99": 304.005374,
+          "max": 321.95319
+        },
+        "latency_503_ms": {
+          "count": 0,
+          "avg": null,
+          "med": null,
+          "p95": null,
+          "p99": null,
+          "max": null
+        }
+      },
+      "writes": {
+        "hold_201": 361,
+        "hold_409": 0,
+        "hold_503": 0,
+        "hold_other": 0,
+        "hold_timeout": 0,
+        "hold_201_ms": {
+          "count": 361,
+          "avg": 308.23088450138476,
+          "med": 307.964121,
+          "p95": 310.595581,
+          "p99": 313.34618720000003,
+          "max": 323.594058
+        },
+        "cancel_200": 361,
+        "cancel_other": 0,
+        "cancel_timeout": 0,
+        "cancel_200_ms": {
+          "count": 361,
+          "avg": 307.0493738171746,
+          "med": 306.843281,
+          "p95": 308.765523,
+          "p99": 310.0640746,
+          "max": 321.405868
+        }
+      },
+      "cache": {
+        "requests_total": 7201,
+        "hit": 0,
+        "miss": 0,
+        "coalesced": 2,
+        "degraded_db": 7199,
+        "rejected_overload": 0,
+        "bypass": 0,
+        "hit_rate": 0.0,
+        "invalidation_ok": 0,
+        "invalidation_error": 722,
+        "redis_errors": {
+          "get": 7201,
+          "set": 0,
+          "del": 722,
+          "decode": 0
+        }
+      },
+      "database": {
+        "calendar_db_load_count": 7199,
+        "db_loads_per_read": 0.9997222607971115,
+        "com_select_delta": 37106,
+        "com_select_per_read": 5.152895431190112,
+        "questions_delta": 41106,
+        "hikari_acquire_count": 30691,
+        "hikari_acquire_mean_ms": 0.0033788675507477753,
+        "hikari_acquire_max_ms": 83.473686
+      },
+      "runtime": {
+        "present": true,
+        "samples_total": 55,
+        "valid_samples": 55,
+        "scrape_errors": 0,
+        "tomcat_max_per_instance": 200.0,
+        "tomcat_busy_app1_max": 22.0,
+        "tomcat_busy_app2_max": 22.0,
+        "tomcat_busy_total_max": 43.0,
+        "tomcat_busy_total_p95": 43.0,
+        "hikari_active_per_instance_max": 1.0,
+        "hikari_pending_per_instance_max": 0.0
+      }
+    },
+    {
+      "group": "direct-db",
+      "round": 3,
+      "valid": true,
+      "issues": [],
+      "reconcile_java_ok": true,
+      "reconcile_sql_ok": true,
+      "fingerprint": {
+        "seed": 20260701,
+        "run_tag": "cal-r3",
+        "read_rate": 120,
+        "write_rate": 6,
+        "duration": "60s",
+        "bench_days": [
+          "2026-12-21",
+          "2026-12-22",
+          "2026-12-23"
+        ]
+      },
+      "outage_event": null,
+      "reads": {
+        "total": 7200,
+        "status_200": 7200,
+        "status_503": 0,
+        "status_other": 0,
+        "timeout": 0,
+        "dropped_iterations": 0,
+        "completion_ratio": 1.0,
+        "latency_200_ms": {
+          "count": 7200,
+          "avg": 2.2605467165277626,
+          "med": 1.8854625,
+          "p95": 3.7608945999999994,
+          "p99": 8.882912360000008,
+          "max": 59.72856
+        },
+        "latency_503_ms": {
+          "count": 0,
+          "avg": null,
+          "med": null,
+          "p95": null,
+          "p99": null,
+          "max": null
+        }
+      },
+      "writes": {
+        "hold_201": 360,
+        "hold_409": 0,
+        "hold_503": 0,
+        "hold_other": 0,
+        "hold_timeout": 0,
+        "hold_201_ms": {
+          "count": 360,
+          "avg": 10.055589625000001,
+          "med": 8.7748595,
+          "p95": 15.089953500000004,
+          "p99": 34.209800240000085,
+          "max": 94.219825
+        },
+        "cancel_200": 360,
+        "cancel_other": 0,
+        "cancel_timeout": 0,
+        "cancel_200_ms": {
+          "count": 360,
+          "avg": 7.451635080555566,
+          "med": 6.7906505,
+          "p95": 11.401583650000001,
+          "p99": 18.960156020000046,
+          "max": 35.467079
+        }
+      },
+      "cache": {
+        "requests_total": 7200,
+        "hit": 0,
+        "miss": 0,
+        "coalesced": 0,
+        "degraded_db": 0,
+        "rejected_overload": 0,
+        "bypass": 7200,
+        "hit_rate": 0.0,
+        "invalidation_ok": 0,
+        "invalidation_error": 0,
+        "redis_errors": {
+          "get": 0,
+          "set": 0,
+          "del": 0,
+          "decode": 0
+        }
+      },
+      "database": {
+        "calendar_db_load_count": 7200,
+        "db_loads_per_read": 1.0,
+        "com_select_delta": 37085,
+        "com_select_per_read": 5.1506944444444445,
+        "questions_delta": 41072,
+        "hikari_acquire_count": 30680,
+        "hikari_acquire_mean_ms": 0.0009614132333767928,
+        "hikari_acquire_max_ms": 6.101022
+      },
+      "runtime": {
+        "present": true,
+        "samples_total": 52,
+        "valid_samples": 52,
+        "scrape_errors": 0,
+        "tomcat_max_per_instance": 200.0,
+        "tomcat_busy_app1_max": 2.0,
+        "tomcat_busy_app2_max": 2.0,
+        "tomcat_busy_total_max": 4.0,
+        "tomcat_busy_total_p95": 3.0,
+        "hikari_active_per_instance_max": 1.0,
+        "hikari_pending_per_instance_max": 0.0
+      }
+    },
+    {
+      "group": "hot-cache",
+      "round": 3,
+      "valid": true,
+      "issues": [],
+      "reconcile_java_ok": true,
+      "reconcile_sql_ok": true,
+      "fingerprint": {
+        "seed": 20260701,
+        "run_tag": "cal-r3",
+        "read_rate": 120,
+        "write_rate": 6,
+        "duration": "60s",
+        "bench_days": [
+          "2026-12-21",
+          "2026-12-22",
+          "2026-12-23"
+        ]
+      },
+      "outage_event": null,
+      "reads": {
+        "total": 7201,
+        "status_200": 7201,
+        "status_503": 0,
+        "status_other": 0,
+        "timeout": 0,
+        "dropped_iterations": 0,
+        "completion_ratio": 1.000138888888889,
+        "latency_200_ms": {
+          "count": 7201,
+          "avg": 2.0989980299958346,
+          "med": 1.797012,
+          "p95": 3.995705,
+          "p99": 6.951696,
+          "max": 49.785437
+        },
+        "latency_503_ms": {
+          "count": 0,
+          "avg": null,
+          "med": null,
+          "p95": null,
+          "p99": null,
+          "max": null
+        }
+      },
+      "writes": {
+        "hold_201": 361,
+        "hold_409": 0,
+        "hold_503": 0,
+        "hold_other": 0,
+        "hold_timeout": 0,
+        "hold_201_ms": {
+          "count": 361,
+          "avg": 10.633301601108037,
+          "med": 9.33598,
+          "p95": 17.625118,
+          "p99": 26.800432599999866,
+          "max": 64.524769
+        },
+        "cancel_200": 361,
+        "cancel_other": 0,
+        "cancel_timeout": 0,
+        "cancel_200_ms": {
+          "count": 361,
+          "avg": 8.014536036011078,
+          "med": 7.168067,
+          "p95": 13.151049,
+          "p99": 19.167738799999984,
+          "max": 55.422593
+        }
+      },
+      "cache": {
+        "requests_total": 7201,
+        "hit": 6649,
+        "miss": 552,
+        "coalesced": 0,
+        "degraded_db": 0,
+        "rejected_overload": 0,
+        "bypass": 0,
+        "hit_rate": 0.9233439800027774,
+        "invalidation_ok": 722,
+        "invalidation_error": 0,
+        "redis_errors": {
+          "get": 0,
+          "set": 0,
+          "del": 0,
+          "decode": 0
+        }
+      },
+      "database": {
+        "calendar_db_load_count": 552,
+        "db_loads_per_read": 0.0766560199972226,
+        "com_select_delta": 17165,
+        "com_select_per_read": 2.383696708790446,
+        "questions_delta": 21165,
+        "hikari_acquire_count": 10746,
+        "hikari_acquire_mean_ms": 0.020154371394007074,
+        "hikari_acquire_max_ms": 23.309776
+      },
+      "runtime": {
+        "present": true,
+        "samples_total": 51,
+        "valid_samples": 51,
+        "scrape_errors": 0,
+        "tomcat_max_per_instance": 200.0,
+        "tomcat_busy_app1_max": 2.0,
+        "tomcat_busy_app2_max": 3.0,
+        "tomcat_busy_total_max": 5.0,
+        "tomcat_busy_total_p95": 4.0,
+        "hikari_active_per_instance_max": 1.0,
+        "hikari_pending_per_instance_max": 0.0
+      }
+    },
+    {
+      "group": "outage-pre",
+      "round": 3,
+      "valid": true,
+      "issues": [],
+      "reconcile_java_ok": true,
+      "reconcile_sql_ok": true,
+      "fingerprint": {
+        "seed": 20260702,
+        "run_tag": "cal-r3-pre",
+        "read_rate": 120,
+        "write_rate": 6,
+        "duration": "30s",
+        "bench_days": [
+          "2026-12-21",
+          "2026-12-22",
+          "2026-12-23"
+        ]
+      },
+      "outage_event": null,
+      "reads": {
+        "total": 3601,
+        "status_200": 3601,
+        "status_503": 0,
+        "status_other": 0,
+        "timeout": 0,
+        "dropped_iterations": 0,
+        "completion_ratio": 1.0002777777777778,
+        "latency_200_ms": {
+          "count": 3601,
+          "avg": 2.5020091363510133,
+          "med": 1.974283,
+          "p95": 4.70241,
+          "p99": 7.966293,
+          "max": 55.260547
+        },
+        "latency_503_ms": {
+          "count": 0,
+          "avg": null,
+          "med": null,
+          "p95": null,
+          "p99": null,
+          "max": null
+        }
+      },
+      "writes": {
+        "hold_201": 181,
+        "hold_409": 0,
+        "hold_503": 0,
+        "hold_other": 0,
+        "hold_timeout": 0,
+        "hold_201_ms": {
+          "count": 181,
+          "avg": 13.055055044198895,
+          "med": 10.676788,
+          "p95": 21.658182,
+          "p99": 39.98917899999968,
+          "max": 116.579794
+        },
+        "cancel_200": 181,
+        "cancel_other": 0,
+        "cancel_timeout": 0,
+        "cancel_200_ms": {
+          "count": 181,
+          "avg": 9.316689348066303,
+          "med": 8.285789,
+          "p95": 16.319152,
+          "p99": 19.401512999999998,
+          "max": 20.083565
+        }
+      },
+      "cache": {
+        "requests_total": 3601,
+        "hit": 3337,
+        "miss": 263,
+        "coalesced": 1,
+        "degraded_db": 0,
+        "rejected_overload": 0,
+        "bypass": 0,
+        "hit_rate": 0.9266870313801722,
+        "invalidation_ok": 362,
+        "invalidation_error": 0,
+        "redis_errors": {
+          "get": 0,
+          "set": 0,
+          "del": 0,
+          "decode": 0
+        }
+      },
+      "database": {
+        "calendar_db_load_count": 263,
+        "db_loads_per_read": 0.07303526798111636,
+        "com_select_delta": 8558,
+        "com_select_per_read": 2.376562066092752,
+        "questions_delta": 10567,
+        "hikari_acquire_count": 5335,
+        "hikari_acquire_mean_ms": 0.01600253289597,
+        "hikari_acquire_max_ms": 58.686814
+      },
+      "runtime": {
+        "present": true,
+        "samples_total": 24,
+        "valid_samples": 24,
+        "scrape_errors": 0,
+        "tomcat_max_per_instance": 200.0,
+        "tomcat_busy_app1_max": 2.0,
+        "tomcat_busy_app2_max": 2.0,
+        "tomcat_busy_total_max": 3.0,
+        "tomcat_busy_total_p95": 3.0,
+        "hikari_active_per_instance_max": 1.0,
+        "hikari_pending_per_instance_max": 0.0
+      }
+    },
+    {
+      "group": "outage-switch",
+      "round": 3,
+      "valid": true,
+      "issues": [],
+      "reconcile_java_ok": true,
+      "reconcile_sql_ok": true,
+      "fingerprint": {
+        "seed": 20260703,
+        "run_tag": "cal-r3-switch",
+        "read_rate": 120,
+        "write_rate": 6,
+        "duration": "30s",
+        "bench_days": [
+          "2026-12-21",
+          "2026-12-22",
+          "2026-12-23"
+        ]
+      },
+      "outage_event": {
+        "action": "docker stop slotlab-cal-redis",
+        "delay_seconds": 5,
+        "stop_started_utc": "2026-12-20T13:50:15.542Z",
+        "stop_completed_utc": "2026-12-20T13:50:15.869Z",
+        "exit_code": 0
+      },
+      "reads": {
+        "total": 3601,
+        "status_200": 3601,
+        "status_503": 0,
+        "status_other": 0,
+        "timeout": 0,
+        "dropped_iterations": 0,
+        "completion_ratio": 1.0002777777777778,
+        "latency_200_ms": {
+          "count": 3601,
+          "avg": 252.13260254179377,
+          "med": 301.945481,
+          "p95": 302.847618,
+          "p99": 304.556309,
+          "max": 320.470876
+        },
+        "latency_503_ms": {
+          "count": 0,
+          "avg": null,
+          "med": null,
+          "p95": null,
+          "p99": null,
+          "max": null
+        }
+      },
+      "writes": {
+        "hold_201": 181,
+        "hold_409": 0,
+        "hold_503": 0,
+        "hold_other": 0,
+        "hold_timeout": 0,
+        "hold_201_ms": {
+          "count": 181,
+          "avg": 258.9527957237569,
+          "med": 307.843298,
+          "p95": 310.892736,
+          "p99": 313.25264119999997,
+          "max": 315.26539
+        },
+        "cancel_200": 181,
+        "cancel_other": 0,
+        "cancel_timeout": 0,
+        "cancel_200_ms": {
+          "count": 181,
+          "avg": 257.6280050220994,
+          "med": 306.911873,
+          "p95": 309.297289,
+          "p99": 310.5485238,
+          "max": 323.508619
+        }
+      },
+      "cache": {
+        "requests_total": 3601,
+        "hit": 554,
+        "miss": 45,
+        "coalesced": 1,
+        "degraded_db": 3001,
+        "rejected_overload": 0,
+        "bypass": 0,
+        "hit_rate": 0.15384615384615385,
+        "invalidation_ok": 60,
+        "invalidation_error": 302,
+        "redis_errors": {
+          "get": 3001,
+          "set": 0,
+          "del": 302,
+          "decode": 0
+        }
+      },
+      "database": {
+        "calendar_db_load_count": 3046,
+        "db_loads_per_read": 0.8458761455151347,
+        "com_select_delta": 16907,
+        "com_select_per_read": 4.695084698694807,
+        "questions_delta": 18916,
+        "hikari_acquire_count": 13688,
+        "hikari_acquire_mean_ms": 0.0034983837668030406,
+        "hikari_acquire_max_ms": 58.686814
+      },
+      "runtime": {
+        "present": true,
+        "samples_total": 25,
+        "valid_samples": 25,
+        "scrape_errors": 0,
+        "tomcat_max_per_instance": 200.0,
+        "tomcat_busy_app1_max": 21.0,
+        "tomcat_busy_app2_max": 22.0,
+        "tomcat_busy_total_max": 43.0,
+        "tomcat_busy_total_p95": 43.0,
+        "hikari_active_per_instance_max": 1.0,
+        "hikari_pending_per_instance_max": 0.0
+      }
+    },
+    {
+      "group": "outage-sustained",
+      "round": 3,
+      "valid": true,
+      "issues": [],
+      "reconcile_java_ok": true,
+      "reconcile_sql_ok": true,
+      "fingerprint": {
+        "seed": 20260701,
+        "run_tag": "cal-r3",
+        "read_rate": 120,
+        "write_rate": 6,
+        "duration": "60s",
+        "bench_days": [
+          "2026-12-21",
+          "2026-12-22",
+          "2026-12-23"
+        ]
+      },
+      "outage_event": null,
+      "reads": {
+        "total": 7201,
+        "status_200": 7201,
+        "status_503": 0,
+        "status_other": 0,
+        "timeout": 0,
+        "dropped_iterations": 0,
+        "completion_ratio": 1.000138888888889,
+        "latency_200_ms": {
+          "count": 7201,
+          "avg": 301.96482197819785,
+          "med": 301.857013,
+          "p95": 302.719171,
+          "p99": 303.765629,
+          "max": 327.271163
+        },
+        "latency_503_ms": {
+          "count": 0,
+          "avg": null,
+          "med": null,
+          "p95": null,
+          "p99": null,
+          "max": null
+        }
+      },
+      "writes": {
+        "hold_201": 361,
+        "hold_409": 0,
+        "hold_503": 0,
+        "hold_other": 0,
+        "hold_timeout": 0,
+        "hold_201_ms": {
+          "count": 361,
+          "avg": 307.9677075983381,
+          "med": 307.609125,
+          "p95": 310.764441,
+          "p99": 314.0940196,
+          "max": 318.739785
+        },
+        "cancel_200": 361,
+        "cancel_other": 0,
+        "cancel_timeout": 0,
+        "cancel_200_ms": {
+          "count": 361,
+          "avg": 306.76682870083096,
+          "med": 306.4906,
+          "p95": 308.552744,
+          "p99": 311.87017579999997,
+          "max": 325.039259
+        }
+      },
+      "cache": {
+        "requests_total": 7201,
+        "hit": 0,
+        "miss": 0,
+        "coalesced": 2,
+        "degraded_db": 7199,
+        "rejected_overload": 0,
+        "bypass": 0,
+        "hit_rate": 0.0,
+        "invalidation_ok": 0,
+        "invalidation_error": 722,
+        "redis_errors": {
+          "get": 7201,
+          "set": 0,
+          "del": 722,
+          "decode": 0
+        }
+      },
+      "database": {
+        "calendar_db_load_count": 7199,
+        "db_loads_per_read": 0.9997222607971115,
+        "com_select_delta": 37106,
+        "com_select_per_read": 5.152895431190112,
+        "questions_delta": 41106,
+        "hikari_acquire_count": 30689,
+        "hikari_acquire_mean_ms": 0.0031491081494998186,
+        "hikari_acquire_max_ms": 58.686814
+      },
+      "runtime": {
+        "present": true,
+        "samples_total": 53,
+        "valid_samples": 53,
+        "scrape_errors": 0,
+        "tomcat_max_per_instance": 200.0,
+        "tomcat_busy_app1_max": 22.0,
+        "tomcat_busy_app2_max": 22.0,
+        "tomcat_busy_total_max": 43.0,
+        "tomcat_busy_total_p95": 43.0,
+        "hikari_active_per_instance_max": 2.0,
+        "hikari_pending_per_instance_max": 0.0
+      }
+    }
+  ]
+}

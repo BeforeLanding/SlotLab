@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### M4 - Public Calendar Redis Bitmap Cache & Outage Degradation (2026-12-21)
+- 引入 `spring-boot-starter-data-redis` 并配置独立健康检查隔离（`management.health.redis.enabled=false`）、双超时（`timeout=300ms` / `connect-timeout=300ms`）与默认关闭开关（`slotlab.calendar.cache.enabled=false`），确保无 Redis 环境下 `/actuator/health` 仍返 `200`。
+- 实现 `CalendarBitmapCodec`（24 格位图紧凑 JSON 无损编解码、保留 `snapshotAt`，损坏/错池载荷统一抛 `CalendarCacheDecodeException` 并按 miss 回源覆盖而不额外 `DEL`）、`RedisCalendarCache` 与 `CalendarService` 单实例 Single-Flight 合并及 `Semaphore` 有界回源（信号量仅包裹 MySQL 加载并在 `Redis SET` 前释放；每次 `getPoolCalendar` 严格 1-to-1 记录请求计数与耗时 Timer）。
+- 在 `BookingService` 事务内新增 `occupancyChanged` 标记，仅在写事务正常提交且真实改变 `slot_claim` 占用后于事务外执行 `DEL` 失效，覆盖首次创建/取消、碰触到期、后台与人工回收，同时保留重放、确认、重复取消与回滚场景不删键。
+- 新增 `CalendarBitmapCodecTest`、`CalendarServiceCacheUnitTest`、`CalendarCacheT14IT` 与 `CalendarCacheStaleAndOutageIT`（真实 MySQL 8.4 + `redis:7.4-alpine` 覆盖 `T14-A` 单/双实例冷热读与错池恢复、`INV-MATRIX` 10 路径失效矩阵、`T14-B` Pool 3 单卡旧值回填与 MySQL `409 NO_CONTIGUOUS_CARD` 互斥、`T14-C` 真实停服降级与 `503 CALENDAR_OVERLOADED` 舱壁保护）；全量 Java 71/71 通过。
+- 构建独立 Compose 项目 `slotlab-cal-bench`（`docker-compose.calendar-bench.yml`、`run-calendar-bench.ps1`、`k6-calendar-read.js`、`sample-runtime-metrics.ps1`、`summarize-calendar-bench.py` 与 11 项正反例单测，全量 Python 19/19 通过），完成 3 轮 120 RPS 读 + 6 RPS 伴随 `hold/cancel` 正式对照压测（15 窗口 `all_valid=True`、`primary_parity_ok=True`，12 对账窗口 Java + SQL 全 0 异常），归档于 `reports/a17721c/m4-calendar-cache/m4-calendar-cache-report.md`：日历回源削减率 `92.42%`、每读请求 `Com_select` 削减率 `53.76%`，量化了健康期尾延迟权衡（`3.04 → 4.00 ms`）及断服期延迟增量（约 `+293~299 ms`）与 Tomcat 忙线程占用跃升（`4 → 43`）。
+
 ### M3 - Lock Granularity Experiments (A/B/C) & Observability (2026-12-20)
 - 新增实例级锁策略配置 `slotlab.booking.lock-strategy`（`V1_POOL` 默认 / `V2_CARD` / `V2_CARD_HASHED`），实现基于 `SHA-256("<userId>:<idemKey>")` 前 8 字节大端无符号 `Long.remainderUnsigned` 的确定性环形选卡算法（含 `UT-06` 固定 3 卡向量测试）。
 - 实现 V2 单卡锁事务协议与全写路径统一锁序（`lab_member → card_day → reservation → expiry_failure`，单事务至多锁 1 张 `card_day`、禁用 `SKIP LOCKED`，锁后复查冲突先回滚再重选，全池真无卡返 `409 NO_CONTIGUOUS_CARD`，耗尽 3 次预算返 `503 RESOURCE_BUSY`）；`ExpiryWorker.recordFailure` 保持 `reservation → expiry_failure` 严格子序。

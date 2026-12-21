@@ -1,0 +1,153 @@
+{
+    "git_commit":  "a17721c",
+    "mode":  "full",
+    "bench_days":  [
+                       "2026-12-21",
+                       "2026-12-22",
+                       "2026-12-23"
+                   ],
+    "rounds":  3,
+    "warmup_seconds":  10,
+    "measure_seconds":  60,
+    "outage_pre_seconds":  30,
+    "outage_switch_seconds":  30,
+    "outage_stop_at_second":  5,
+    "read_rate":  120,
+    "write_rate":  6,
+    "hikari_max_pool":  16,
+    "max_concurrent_db_loads":  8,
+    "redis_timeout":  "300ms",
+    "redis_connect_timeout":  "300ms",
+    "ttl_ms":  10000,
+    "jitter_ms":  2000,
+    "seed":  20260401,
+    "topology":  {
+                     "mysql":  "mysql:8.4 (2 CPU, 2g RAM, no host port)",
+                     "redis":  "redis:7.4-alpine (0.5 CPU, 256m RAM, no host port)",
+                     "app1":  "slotlab-cal-bench:local (1 CPU, 1g RAM, 127.0.0.1:18091)",
+                     "app2":  "slotlab-cal-bench:local (1 CPU, 1g RAM, 127.0.0.1:18092)"
+                 },
+    "expected_windows":  [
+                             {
+                                 "group":  "direct-db",
+                                 "round":  1,
+                                 "duration_seconds":  60,
+                                 "seed":  20260501,
+                                 "run_tag":  "cal-r1",
+                                 "reconcile_required":  true
+                             },
+                             {
+                                 "group":  "hot-cache",
+                                 "round":  1,
+                                 "duration_seconds":  60,
+                                 "seed":  20260501,
+                                 "run_tag":  "cal-r1",
+                                 "reconcile_required":  true
+                             },
+                             {
+                                 "group":  "outage-pre",
+                                 "round":  1,
+                                 "duration_seconds":  30,
+                                 "seed":  20260502,
+                                 "run_tag":  "cal-r1-pre",
+                                 "reconcile_required":  false
+                             },
+                             {
+                                 "group":  "outage-switch",
+                                 "round":  1,
+                                 "duration_seconds":  30,
+                                 "seed":  20260503,
+                                 "run_tag":  "cal-r1-switch",
+                                 "reconcile_required":  true
+                             },
+                             {
+                                 "group":  "outage-sustained",
+                                 "round":  1,
+                                 "duration_seconds":  60,
+                                 "seed":  20260501,
+                                 "run_tag":  "cal-r1",
+                                 "reconcile_required":  true
+                             },
+                             {
+                                 "group":  "direct-db",
+                                 "round":  2,
+                                 "duration_seconds":  60,
+                                 "seed":  20260601,
+                                 "run_tag":  "cal-r2",
+                                 "reconcile_required":  true
+                             },
+                             {
+                                 "group":  "hot-cache",
+                                 "round":  2,
+                                 "duration_seconds":  60,
+                                 "seed":  20260601,
+                                 "run_tag":  "cal-r2",
+                                 "reconcile_required":  true
+                             },
+                             {
+                                 "group":  "outage-pre",
+                                 "round":  2,
+                                 "duration_seconds":  30,
+                                 "seed":  20260602,
+                                 "run_tag":  "cal-r2-pre",
+                                 "reconcile_required":  false
+                             },
+                             {
+                                 "group":  "outage-switch",
+                                 "round":  2,
+                                 "duration_seconds":  30,
+                                 "seed":  20260603,
+                                 "run_tag":  "cal-r2-switch",
+                                 "reconcile_required":  true
+                             },
+                             {
+                                 "group":  "outage-sustained",
+                                 "round":  2,
+                                 "duration_seconds":  60,
+                                 "seed":  20260601,
+                                 "run_tag":  "cal-r2",
+                                 "reconcile_required":  true
+                             },
+                             {
+                                 "group":  "direct-db",
+                                 "round":  3,
+                                 "duration_seconds":  60,
+                                 "seed":  20260701,
+                                 "run_tag":  "cal-r3",
+                                 "reconcile_required":  true
+                             },
+                             {
+                                 "group":  "hot-cache",
+                                 "round":  3,
+                                 "duration_seconds":  60,
+                                 "seed":  20260701,
+                                 "run_tag":  "cal-r3",
+                                 "reconcile_required":  true
+                             },
+                             {
+                                 "group":  "outage-pre",
+                                 "round":  3,
+                                 "duration_seconds":  30,
+                                 "seed":  20260702,
+                                 "run_tag":  "cal-r3-pre",
+                                 "reconcile_required":  false
+                             },
+                             {
+                                 "group":  "outage-switch",
+                                 "round":  3,
+                                 "duration_seconds":  30,
+                                 "seed":  20260703,
+                                 "run_tag":  "cal-r3-switch",
+                                 "reconcile_required":  true
+                             },
+                             {
+                                 "group":  "outage-sustained",
+                                 "round":  3,
+                                 "duration_seconds":  60,
+                                 "seed":  20260701,
+                                 "run_tag":  "cal-r3",
+                                 "reconcile_required":  true
+                             }
+                         ],
+    "started_utc":  "2026-12-20T13:34:01Z"
+}

@@ -11,6 +11,12 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+  data:
+    redis:
+      host: ${SLOTLAB_REDIS_HOST:localhost}
+      port: ${SLOTLAB_REDIS_PORT:6379}
+      timeout: ${SLOTLAB_REDIS_TIMEOUT:300ms}
+      connect-timeout: ${SLOTLAB_REDIS_CONNECT_TIMEOUT:300ms}
 
 mybatis:
   mapper-locations: classpath:mapper/*.xml
@@ -28,12 +34,23 @@ management:
   endpoint:
     health:
       show-details: when_authorized
+  health:
+    redis:
+      enabled: false
 
 slotlab:
   auth:
     demo-fixture-enabled: false
   booking:
     lock-strategy: V1_POOL
+  calendar:
+    cache:
+      enabled: false
+      ttl-ms: 10000
+      jitter-ms: 2000
+      max-concurrent-db-loads: 4
+      fallback-acquire-timeout-ms: 50
+      follower-wait-timeout-ms: 1500
   expiry:
     scheduler-enabled: true
     poll-interval-ms: 5000

@@ -14,6 +14,7 @@ import dev.slotlab.booking.mapper.ExpiryFailureRow;
 import dev.slotlab.booking.mapper.ReservationInsertParam;
 import dev.slotlab.booking.mapper.ReservationRoute;
 import dev.slotlab.booking.mapper.SlotClaimRow;
+import dev.slotlab.calendar.cache.CalendarCacheInvalidator;
 import dev.slotlab.common.time.TimeProvider;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -57,6 +58,7 @@ public class BookingService {
     private final MeterRegistry meterRegistry;
     private final LockStrategy lockStrategy;
     private final BookingAttemptObserver attemptObserver;
+    private final CalendarCacheInvalidator calendarCacheInvalidator;
 
     public BookingService(
             PlatformTransactionManager transactionManager,
@@ -65,7 +67,8 @@ public class BookingService {
             TimeProvider timeProvider,
             MeterRegistry meterRegistry,
             @Value("${slotlab.booking.lock-strategy:V1_POOL}") LockStrategy lockStrategy,
-            ObjectProvider<BookingAttemptObserver> attemptObserverProvider
+            ObjectProvider<BookingAttemptObserver> attemptObserverProvider,
+            ObjectProvider<CalendarCacheInvalidator> calendarCacheInvalidatorProvider
     ) {
         this.readCommittedTx = new TransactionTemplate(transactionManager);
         this.readCommittedTx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -76,6 +79,7 @@ public class BookingService {
         this.meterRegistry = meterRegistry;
         this.lockStrategy = lockStrategy;
         this.attemptObserver = attemptObserverProvider.getIfAvailable(() -> BookingAttemptObserver.NOOP);
+        this.calendarCacheInvalidator = calendarCacheInvalidatorProvider.getIfAvailable(() -> CalendarCacheInvalidator.NOOP);
     }
 
     public LockStrategy lockStrategy() {
@@ -107,6 +111,7 @@ public class BookingService {
             outcome = result.created() ? "created" : "replayed";
             if (result.created()) {
                 recordCardAssigned(poolId, result.reservation().cardId());
+                calendarCacheInvalidator.invalidate(poolId, window.serviceDay());
             }
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
             log.info("booking.hold strategy={} reservationId={} poolId={} cardId={} outcome={} elapsedMs={}",
@@ -345,8 +350,12 @@ public class BookingService {
         String outcome = "error";
         try {
             ReservationRoute route = requireOwnedRoute(userId, reservationId);
-            TransitionResult result = executeWithRetry("confirm", route.poolId(), null,
+            TxTransition txResult = executeWithRetry("confirm", route.poolId(), null,
                     attempt -> executeConfirmAttempt(userId, route));
+            TransitionResult result = txResult.result();
+            if (txResult.occupancyChanged()) {
+                calendarCacheInvalidator.invalidate(route.poolId(), route.serviceDay());
+            }
             outcome = result.outcome().metricOutcome();
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
             log.info("booking.confirm strategy={} reservationId={} poolId={} newStatus={} outcome={} elapsedMs={}",
@@ -360,8 +369,8 @@ public class BookingService {
         }
     }
 
-    private TransitionResult executeConfirmAttempt(long userId, ReservationRoute route) {
-        TransitionResult result = executeReadCommittedTx("confirm", status -> {
+    private TxTransition executeConfirmAttempt(long userId, ReservationRoute route) {
+        TxTransition result = executeReadCommittedTx("confirm", status -> {
             // Global lock order: lab_member -> (pool_day | card_day) -> reservation
             long tMember = System.nanoTime();
             Boolean enabled = bookingMapper.lockMemberEnabledForUpdate(userId);
@@ -377,19 +386,19 @@ public class BookingService {
 
             Instant now = timeProvider.now();
             if (current.status() == ReservationStatus.CONFIRMED) {
-                return new TransitionResult(current, TransitionOutcome.OK);
+                return new TxTransition(new TransitionResult(current, TransitionOutcome.OK), false);
             }
             if (current.status() == ReservationStatus.CANCELLED) {
-                return new TransitionResult(current, TransitionOutcome.CONFLICT_INVALID_STATE);
+                return new TxTransition(new TransitionResult(current, TransitionOutcome.CONFLICT_INVALID_STATE), false);
             }
             if (current.status() == ReservationStatus.EXPIRED) {
-                return new TransitionResult(current, TransitionOutcome.CONFLICT_EXPIRED);
+                return new TxTransition(new TransitionResult(current, TransitionOutcome.CONFLICT_EXPIRED), false);
             }
 
             // HELD: expiry wins at exact boundary (now >= expires_at); commit EXPIRED + delete slots before returning 409
             if (!now.isBefore(current.expiresAt())) {
                 ReservationRecord expired = expireAndReleaseInTx(current, now);
-                return new TransitionResult(expired, TransitionOutcome.CONFLICT_EXPIRED);
+                return new TxTransition(new TransitionResult(expired, TransitionOutcome.CONFLICT_EXPIRED), true);
             }
 
             int updated = bookingMapper.updateStatusToConfirmed(current.id(), userId, now);
@@ -397,7 +406,8 @@ public class BookingService {
                 throw new IllegalStateException("Expected 1 reservation row confirmed, got " + updated);
             }
             bookingMapper.deleteExpiryFailure(current.id());
-            return new TransitionResult(withStatus(current, ReservationStatus.CONFIRMED), TransitionOutcome.OK);
+            // HELD -> CONFIRMED does not change public calendar slot occupancy
+            return new TxTransition(new TransitionResult(withStatus(current, ReservationStatus.CONFIRMED), TransitionOutcome.OK), false);
         });
         if (result == null) {
             throw new IllegalStateException("Confirm transaction returned null");
@@ -410,8 +420,12 @@ public class BookingService {
         String outcome = "error";
         try {
             ReservationRoute route = requireOwnedRoute(userId, reservationId);
-            TransitionResult result = executeWithRetry("cancel", route.poolId(), null,
+            TxTransition txResult = executeWithRetry("cancel", route.poolId(), null,
                     attempt -> executeCancelAttempt(userId, route));
+            TransitionResult result = txResult.result();
+            if (txResult.occupancyChanged()) {
+                calendarCacheInvalidator.invalidate(route.poolId(), route.serviceDay());
+            }
             outcome = result.outcome().metricOutcome();
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
             log.info("booking.cancel strategy={} reservationId={} poolId={} newStatus={} outcome={} elapsedMs={}",
@@ -425,8 +439,8 @@ public class BookingService {
         }
     }
 
-    private TransitionResult executeCancelAttempt(long userId, ReservationRoute route) {
-        TransitionResult result = executeReadCommittedTx("cancel", status -> {
+    private TxTransition executeCancelAttempt(long userId, ReservationRoute route) {
+        TxTransition result = executeReadCommittedTx("cancel", status -> {
             // Global lock order: lab_member -> (pool_day | card_day) -> reservation
             long tMember = System.nanoTime();
             Boolean enabled = bookingMapper.lockMemberEnabledForUpdate(userId);
@@ -442,19 +456,20 @@ public class BookingService {
 
             Instant now = timeProvider.now();
             if (current.status() == ReservationStatus.CANCELLED) {
-                return new TransitionResult(current, TransitionOutcome.OK);
+                // Idempotent repeat cancel does not change slot occupancy
+                return new TxTransition(new TransitionResult(current, TransitionOutcome.OK), false);
             }
             if (current.status() == ReservationStatus.EXPIRED) {
-                return new TransitionResult(current, TransitionOutcome.CONFLICT_EXPIRED);
+                return new TxTransition(new TransitionResult(current, TransitionOutcome.CONFLICT_EXPIRED), false);
             }
 
             if (current.status() == ReservationStatus.HELD && !now.isBefore(current.expiresAt())) {
                 ReservationRecord expired = expireAndReleaseInTx(current, now);
-                return new TransitionResult(expired, TransitionOutcome.CONFLICT_EXPIRED);
+                return new TxTransition(new TransitionResult(expired, TransitionOutcome.CONFLICT_EXPIRED), true);
             }
 
             if (!now.isBefore(current.startAt())) {
-                return new TransitionResult(current, TransitionOutcome.CONFLICT_ALREADY_STARTED);
+                return new TxTransition(new TransitionResult(current, TransitionOutcome.CONFLICT_ALREADY_STARTED), false);
             }
 
             int updated = bookingMapper.updateStatusToCancelled(current.id(), userId, now);
@@ -470,7 +485,7 @@ public class BookingService {
                 );
             }
             bookingMapper.deleteExpiryFailure(current.id());
-            return new TransitionResult(withStatus(current, ReservationStatus.CANCELLED), TransitionOutcome.OK);
+            return new TxTransition(new TransitionResult(withStatus(current, ReservationStatus.CANCELLED), TransitionOutcome.OK), true);
         });
         if (result == null) {
             throw new IllegalStateException("Cancel transaction returned null");
@@ -500,6 +515,9 @@ public class BookingService {
             }
             ExpireOutcome result = executeWithRetry("expire", route.poolId(), null,
                     attempt -> executeExpireAttempt(route, scanCutoff, bypassIsolation));
+            if (result == ExpireOutcome.EXPIRED) {
+                calendarCacheInvalidator.invalidate(route.poolId(), route.serviceDay());
+            }
             outcome = result.metricOutcome();
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
             log.info("booking.expire strategy={} reservationId={} poolId={} bypassIsolation={} outcome={} elapsedMs={}",
@@ -802,6 +820,9 @@ public class BookingService {
         public String metricOutcome() {
             return metricOutcome;
         }
+    }
+
+    private record TxTransition(TransitionResult result, boolean occupancyChanged) {
     }
 
     public record TransitionResult(ReservationRecord reservation, TransitionOutcome outcome) {

@@ -315,4 +315,16 @@ class BookingHoldAndQueryIT extends MySqlIntegrationTestBase {
         HttpResponse<String> missingHeader = postHold(101, null, validBody);
         assertThat(missingHeader.statusCode()).isEqualTo(400);
     }
+
+    @Test
+    void healthEndpointReturns200WithoutRedisWhenCacheDisabled() throws Exception {
+        HttpRequest req = HttpRequest.newBuilder()
+                .uri(URI.create("http://localhost:" + port + "/actuator/health"))
+                .timeout(Duration.ofSeconds(5))
+                .GET()
+                .build();
+        HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
+        assertThat(resp.statusCode()).isEqualTo(200);
+        assertThat(objectMapper.readTree(resp.body()).get("status").asText()).isEqualTo("UP");
+    }
 }
