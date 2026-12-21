@@ -40,7 +40,10 @@ public abstract class MySqlIntegrationTestBase {
         registry.add("spring.datasource.password", MYSQL::getPassword);
     }
 
-    protected static void resetAndSeedDefaultFixture(JdbcTemplate jdbc) {
+    protected static void clearAllBusinessTables(JdbcTemplate jdbc) {
+        jdbc.execute("DELETE FROM user_notification");
+        jdbc.execute("DELETE FROM inbox_processed");
+        jdbc.execute("DELETE FROM outbox_event");
         jdbc.execute("DELETE FROM expiry_failure");
         jdbc.execute("DELETE FROM slot_claim");
         jdbc.execute("DELETE FROM reservation");
@@ -48,6 +51,10 @@ public abstract class MySqlIntegrationTestBase {
         jdbc.execute("DELETE FROM pool_day");
         jdbc.execute("DELETE FROM gpu_card");
         jdbc.execute("DELETE FROM lab_member");
+    }
+
+    protected static void resetAndSeedDefaultFixture(JdbcTemplate jdbc) {
+        clearAllBusinessTables(jdbc);
 
         jdbc.update("INSERT INTO lab_member (id, enabled) VALUES (101, true), (102, true), (103, true)");
         jdbc.update("INSERT INTO gpu_card (id, pool_id) VALUES (21, 2), (22, 2), (31, 3)");

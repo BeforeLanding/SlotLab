@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="dev.slotlab.notification.mapper.OutboxMapper">
+
+    <resultMap id="OutboxEventRecordMap" type="dev.slotlab.notification.domain.OutboxEventRecord">
+        <constructor>
+            <idArg column="id" javaType="_long"/>
+            <arg column="event_id" javaType="java.lang.String"/>
+            <arg column="reservation_id" javaType="_long"/>
+            <arg column="event_type" javaType="dev.slotlab.notification.domain.OutboxEventType"/>
+            <arg column="payload_json" javaType="java.lang.String"/>
+            <arg column="status" javaType="dev.slotlab.notification.domain.OutboxStatus"/>
+            <arg column="attempts" javaType="_int"/>
+            <arg column="reclaim_count" javaType="_int"/>
+            <arg column="next_attempt_at" javaType="java.time.Instant"/>
+            <arg column="lease_token" javaType="java.lang.String"/>
+            <arg column="claimed_by" javaType="java.lang.String"/>
+            <arg column="lease_until" javaType="java.time.Instant"/>
+            <arg column="last_error" javaType="java.lang.String"/>
+            <arg column="created_at" javaType="java.time.Instant"/>
+            <arg column="updated_at" javaType="java.time.Instant"/>
+            <arg column="sent_at" javaType="java.time.Instant"/>
+        </constructor>
+    </resultMap>
+
+    <insert id="insert" parameterType="dev.slotlab.notification.mapper.OutboxInsertParam"
+            useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO outbox_event (
+            event_id, reservation_id, event_type, payload_json,
+            status, attempts, reclaim_count, next_attempt_at,
+            lease_token, claimed_by, lease_until, last_error,
+            created_at, updated_at, sent_at
+        ) VALUES (
+            #{eventId}, #{reservationId}, #{eventType}, #{payloadJson},
+            #{status}, 0, 0, #{nextAttemptAt},
+            NULL, NULL, NULL, NULL,
+            #{createdAt}, #{updatedAt}, NULL
+        )
+    </insert>
+
+    <select id="findByReservationAndType" resultMap="OutboxEventRecordMap">
+        SELECT id, event_id, reservation_id, event_type, payload_json,
+               status, attempts, reclaim_count, next_attempt_at,
+               lease_token, claimed_by, lease_until, last_error,
+               created_at, updated_at, sent_at
+        FROM outbox_event
+        WHERE reservation_id = #{reservationId}
+          AND event_type = #{eventType}
+    </select>
+
+    <select id="findById" resultMap="OutboxEventRecordMap">
+        SELECT id, event_id, reservation_id, event_type, payload_json,
+               status, attempts, reclaim_count, next_attempt_at,
+               lease_token, claimed_by, lease_until, last_error,
+               created_at, updated_at, sent_at
+        FROM outbox_event
+        WHERE id = #{id}
+    </select>
+
+</mapper>

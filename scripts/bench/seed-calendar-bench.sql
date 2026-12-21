@@ -11,6 +11,9 @@ SET @bench_day = COALESCE(
 SET @bench_day_1 = DATE_FORMAT(DATE_ADD(STR_TO_DATE(@bench_day, '%Y-%m-%d'), INTERVAL 1 DAY), '%Y-%m-%d');
 SET @bench_day_2 = DATE_FORMAT(DATE_ADD(STR_TO_DATE(@bench_day, '%Y-%m-%d'), INTERVAL 2 DAY), '%Y-%m-%d');
 
+DELETE FROM user_notification;
+DELETE FROM inbox_processed;
+DELETE FROM outbox_event;
 DELETE FROM expiry_failure;
 DELETE FROM slot_claim;
 DELETE FROM reservation;

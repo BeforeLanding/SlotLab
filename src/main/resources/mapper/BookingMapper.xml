@@ -17,6 +17,7 @@
             <arg column="idem_key" javaType="java.lang.String"/>
             <arg column="status" javaType="dev.slotlab.booking.domain.ReservationStatus"/>
             <arg column="expires_at" javaType="java.time.Instant"/>
+            <arg column="confirmed_at" javaType="java.time.Instant"/>
             <arg column="created_at" javaType="java.time.Instant"/>
         </constructor>
     </resultMap>
@@ -64,7 +65,7 @@
 
     <select id="findReservationByIdemKey" resultMap="ReservationRecordMap">
         SELECT id, user_id, pool_id, card_id, service_day, start_slot, n_slots,
-               start_at, idem_key, status, expires_at, created_at
+               start_at, idem_key, status, expires_at, confirmed_at, created_at
         FROM reservation
         WHERE user_id = #{userId}
           AND idem_key = #{idemKey}
@@ -146,7 +147,7 @@
 
     <select id="findReservationById" resultMap="ReservationRecordMap">
         SELECT id, user_id, pool_id, card_id, service_day, start_slot, n_slots,
-               start_at, idem_key, status, expires_at, created_at
+               start_at, idem_key, status, expires_at, confirmed_at, created_at
         FROM reservation
         WHERE id = #{id}
     </select>
@@ -159,7 +160,7 @@
 
     <select id="lockReservationForUpdate" resultMap="ReservationRecordMap">
         SELECT id, user_id, pool_id, card_id, service_day, start_slot, n_slots,
-               start_at, idem_key, status, expires_at, created_at
+               start_at, idem_key, status, expires_at, confirmed_at, created_at
         FROM reservation
         WHERE id = #{id}
         FOR UPDATE
@@ -167,7 +168,8 @@
 
     <update id="updateStatusToConfirmed">
         UPDATE reservation
-        SET status = 'CONFIRMED'
+        SET status = 'CONFIRMED',
+            confirmed_at = #{now}
         WHERE id = #{id}
           AND user_id = #{userId}
           AND status = 'HELD'

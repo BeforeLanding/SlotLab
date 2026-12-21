@@ -16,6 +16,7 @@ import dev.slotlab.booking.mapper.ReservationRoute;
 import dev.slotlab.booking.mapper.SlotClaimRow;
 import dev.slotlab.calendar.cache.CalendarCacheInvalidator;
 import dev.slotlab.common.time.TimeProvider;
+import dev.slotlab.notification.service.OutboxEventWriter;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -59,6 +60,7 @@ public class BookingService {
     private final LockStrategy lockStrategy;
     private final BookingAttemptObserver attemptObserver;
     private final CalendarCacheInvalidator calendarCacheInvalidator;
+    private final OutboxEventWriter outboxEventWriter;
 
     public BookingService(
             PlatformTransactionManager transactionManager,
@@ -68,7 +70,8 @@ public class BookingService {
             MeterRegistry meterRegistry,
             @Value("${slotlab.booking.lock-strategy:V1_POOL}") LockStrategy lockStrategy,
             ObjectProvider<BookingAttemptObserver> attemptObserverProvider,
-            ObjectProvider<CalendarCacheInvalidator> calendarCacheInvalidatorProvider
+            ObjectProvider<CalendarCacheInvalidator> calendarCacheInvalidatorProvider,
+            OutboxEventWriter outboxEventWriter
     ) {
         this.readCommittedTx = new TransactionTemplate(transactionManager);
         this.readCommittedTx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -80,6 +83,7 @@ public class BookingService {
         this.lockStrategy = lockStrategy;
         this.attemptObserver = attemptObserverProvider.getIfAvailable(() -> BookingAttemptObserver.NOOP);
         this.calendarCacheInvalidator = calendarCacheInvalidatorProvider.getIfAvailable(() -> CalendarCacheInvalidator.NOOP);
+        this.outboxEventWriter = outboxEventWriter;
     }
 
     public LockStrategy lockStrategy() {
@@ -332,6 +336,7 @@ public class BookingService {
                 idemKey.value(),
                 ReservationStatus.HELD,
                 expiresAt,
+                null,
                 createdAt
         );
         return new HoldResult(created, true);
@@ -406,8 +411,13 @@ public class BookingService {
                 throw new IllegalStateException("Expected 1 reservation row confirmed, got " + updated);
             }
             bookingMapper.deleteExpiryFailure(current.id());
+            ReservationRecord confirmed = withConfirmed(current, now);
+            int outboxInserted = outboxEventWriter.writeReservationConfirmed(confirmed, now);
+            if (outboxInserted != 1) {
+                throw new IllegalStateException("Expected 1 outbox_event row inserted on confirm, got " + outboxInserted);
+            }
             // HELD -> CONFIRMED does not change public calendar slot occupancy
-            return new TxTransition(new TransitionResult(withStatus(current, ReservationStatus.CONFIRMED), TransitionOutcome.OK), false);
+            return new TxTransition(new TransitionResult(confirmed, TransitionOutcome.OK), false);
         });
         if (result == null) {
             throw new IllegalStateException("Confirm transaction returned null");
@@ -608,6 +618,25 @@ public class BookingService {
                 record.idemKey(),
                 newStatus,
                 record.expiresAt(),
+                record.confirmedAt(),
+                record.createdAt()
+        );
+    }
+
+    private static ReservationRecord withConfirmed(ReservationRecord record, Instant confirmedAt) {
+        return new ReservationRecord(
+                record.id(),
+                record.userId(),
+                record.poolId(),
+                record.cardId(),
+                record.serviceDay(),
+                record.startSlot(),
+                record.nSlots(),
+                record.startAt(),
+                record.idemKey(),
+                ReservationStatus.CONFIRMED,
+                record.expiresAt(),
+                confirmedAt,
                 record.createdAt()
         );
     }
