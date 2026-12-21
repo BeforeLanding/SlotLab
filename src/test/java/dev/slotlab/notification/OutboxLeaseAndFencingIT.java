@@ -1,5 +1,6 @@
 package dev.slotlab.notification;
 
+import dev.slotlab.SlotLabApplication;
 import dev.slotlab.booking.domain.IdempotencyKey;
 import dev.slotlab.booking.domain.ReservationRecord;
 import dev.slotlab.booking.service.BookingService;
@@ -19,7 +20,9 @@ import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -178,9 +181,24 @@ class OutboxLeaseAndFencingIT extends MySqlIntegrationTestBase {
     void rejectsRunOneRoundWhenNoDispatcherBeanConfiguredAndLeavesOutboxPending() {
         OutboxEventRecord ev = seedConfirmedOutboxEvents(1).get(0);
 
-        assertThatThrownBy(() -> relayWorker.runOneRound())
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("No OutboxDispatcher configured");
+        String jdbcUrl = MYSQL.getJdbcUrl()
+                + "?useSSL=false&allowPublicKeyRetrieval=true"
+                + "&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&serverTimezone=UTC";
+        try (ConfigurableApplicationContext misconfiguredApp = new SpringApplicationBuilder(SlotLabApplication.class)
+                .run(
+                        "--server.port=0",
+                        "--spring.datasource.url=" + jdbcUrl,
+                        "--spring.datasource.username=" + MYSQL.getUsername(),
+                        "--spring.datasource.password=" + MYSQL.getPassword(),
+                        "--slotlab.outbox.transport=rabbitmq",
+                        "--slotlab.outbox.scheduler-enabled=false",
+                        "--slotlab.expiry.scheduler-enabled=false"
+                )) {
+            OutboxRelayWorker workerWithoutDispatcher = misconfiguredApp.getBean(OutboxRelayWorker.class);
+            assertThatThrownBy(workerWithoutDispatcher::runOneRound)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("No OutboxDispatcher configured for transport=rabbitmq");
+        }
 
         OutboxEventRecord untouched = outboxMapper.findById(ev.id());
         assertThat(untouched.status()).isEqualTo(OutboxStatus.PENDING);
