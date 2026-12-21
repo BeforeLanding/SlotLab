@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### M6 - Project showcase and reproducible demo (2026-12-21)
+- 用两张卡各空半小时的反例介绍连续区间约束。首页链接到原始实验报告，保留测试环境、成功延迟口径与长单接受率的变化。
+- [系统设计](docs/design.md)说明卡级锁复查、到期扫描和异步投递的事务边界。[接口指南](docs/reproduce.md)包含独立临时库的 PowerShell 操作。
+- 新增 [SlotLabDemo](docs/demo.md)。在临时 MySQL 8.4 和同一 JVM 的两个 HTTP 实例中，验证 6 个接口、跨实例重放、重启到期回收、旧任务隔离与通知归属。未改生产逻辑或默认配置。
+- 独立演示单列，原有 113 项 Java、19 项 Python 测试均通过。M2–M4 性能数据沿用各阶段归档，未重跑正式压测。
+
 ### M5 - Transactional Outbox Notifications, Lease Fencing & RabbitMQ 4.4.2 Integration (2026-12-21)
 - 新增 Flyway `V003__outbox_notifications.sql`：为 `reservation` 增加 `confirmed_at DATETIME(6) NULL`（保留 M5 前历史 `CONFIRMED` 夹具兼容），创建 `outbox_event`（严格 4 态 `CHECK` 矩阵、`uq_outbox_res_event(reservation_id, event_type)`、`ix_outbox_pending`、`ix_outbox_lease`）、`inbox_processed` 与 `user_notification`；统一全仓库 Java 测试与压测 SQL 清库外键逆序。
 - 在 `BookingService.executeConfirmAttempt`（TX1）仅首次 `HELD → CONFIRMED` 时同事务原子写入 `confirmed_at` 与 `RESERVATION_CONFIRMED` 事件；确认后取消保留原 `confirmed_at` 与原事件；`OutboxPayloadCodec` 启用独立严格 `ObjectReader`（拒绝缺失/null 基本类型字段与非法时段）。

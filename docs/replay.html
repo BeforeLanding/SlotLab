@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SlotLab · 一小时的归属</title>
+<style>
+* { box-sizing:border-box }
+:root { --ink:#102c43; --dim:#496375; --green:#007368; --free:#76e4c8; --line:#ccdade; --paper:#f7faf9 }
+body { margin:0;background:var(--paper);color:var(--ink);font:16px/1.6 "Segoe UI","Microsoft YaHei",sans-serif }
+main { width:min(1120px,91vw);margin:auto;padding:clamp(18px,4vh,56px) 0 24px }
+header, .controls, .flex, .caption { display:flex;align-items:center;justify-content:space-between;gap:14px }
+header { border-bottom:1px solid var(--line);padding-bottom:15px;color:var(--dim);font-size:15px }
+.brand { font-weight:750;letter-spacing:-1.5px;font-size:30px;line-height:1;color:var(--ink) }
+.brand span { color:var(--green) }
+button, select { font:inherit;color:inherit;cursor:pointer;background:none;border:0;padding:0 }
+select { padding:4px 6px;border-bottom:1px solid #8da7ad;color:var(--ink) }
+:focus-visible { outline:3px solid #0976d0;outline-offset:3px }
+h1 { font-size:clamp(29px,3.55vw,48px);line-height:1.28;letter-spacing:-.035em;margin:clamp(18px,3.5vh,42px) 0 9px }
+p { margin:0;font-size:clamp(16px,1.55vw,20px);color:var(--dim) }
+.board { background:var(--ink);color:white;margin:clamp(16px,3vh,32px) 0 0;
+  border-radius:14px;overflow:hidden;--label:clamp(88px,15%,170px) }
+.roster { padding:clamp(20px,3.8vh,48px) clamp(22px,5vw,72px);
+  background-image:radial-gradient(#96c2d41c 1px,transparent 1px);background-size:17px 17px }
+.caption { font-size:15px;color:#cbdfe8 }
+.axis { margin:15px 0 8px var(--label);display:flex;justify-content:space-between;font:17px Consolas,monospace;color:#d9eeff }
+.lane { display:flex;align-items:center;margin-top:10px }
+.gpu { display:flex;align-items:center;gap:10px;width:var(--label);font:600 clamp(16px,2vw,24px) Consolas,monospace }
+.gpu svg { width:36px;height:28px }
+.band { display:flex;gap:5px;flex:1;position:relative }
+.block { display:flex;align-items:center;justify-content:center;flex:1;height:clamp(68px,10vh,110px);font-size:clamp(18px,2vw,25px);font-weight:600;border-radius:6px }
+.free { background:var(--free);color:#0b3c40 }
+.busy { border:1px solid #5b7c90;background:repeating-linear-gradient(-45deg,#1d4159,#1d4159 6px,#294e66 6px,#294e66 8px);color:#eaf2f6 }
+.held { background:#ffd598;color:#483713 }
+.ok { background:#a2defe;color:#102e44 }
+.report { padding:clamp(24px,4vh,46px) clamp(14px,4vw,55px) }
+.bar { display:grid;grid-template-columns:clamp(90px,16%,180px) 1fr clamp(70px,15%,140px);align-items:center;gap:12px;height:clamp(58px,9vh,92px);font-size:clamp(14px,1.7vw,22px) }
+.bar div { background:#284b63 }
+.bar i { display:block;background:#aac6d6;height:22px }
+.bar:last-child i { background:var(--free) }
+.bar b { text-align:right;font-family:Consolas,monospace }
+.output { font:15px/1.55 Consolas,monospace;color:#cbede6;background:#0b2133;padding:15px clamp(22px,5vw,72px);overflow-wrap:anywhere;white-space:pre-wrap }
+.steps { display:flex;margin:23px 0 18px;gap:5px }
+.steps button { text-align:left;flex:1;color:var(--dim);border-top:3px solid var(--line);padding:9px 0;font-size:16px }
+.steps button[aria-current=true] { color:var(--green);border-color:var(--green);font-weight:700 }
+.steps button:hover,button:not(.primary):hover { color:var(--green) }
+.steps small { font:14px Consolas;margin-right:12px }
+.primary { color:white;background:var(--green);padding:9px 20px;border-radius:5px;min-width:120px;font-size:16px;font-weight:600 }
+.primary:hover { background:#005c54 }
+time { font:16px Consolas;color:var(--dim) }
+input { width:100%;margin:0;height:6px;accent-color:var(--green);cursor:pointer }
+.controls { font-size:15px }
+.controls .flex { flex-shrink:0 }
+.controls button:disabled { opacity:.38;cursor:default }
+.foot { color:var(--dim);display:flex;justify-content:space-between;gap:14px;margin-top:20px;font-size:14px }
+a { color:var(--green);text-underline-offset:4px }
+@media(max-width:820px) {
+  .gpu svg,.steps small, .note { display:none }
+  .roster { padding:23px 18px }
+  .steps button { text-align:center;font-size:14px }
+  .board { --label:78px }
+  .output { font-size:13px;padding:14px 18px;min-height:69px }
+  .caption {font-size:13px}
+  .controls {flex-wrap:wrap;gap:10px}
+  input {order:-1;flex:1 0 100%;margin:5px 0 10px}
+  h1 {font-size:26px}
+  .axis {font-size:14px}
+  .board {margin-top:14px}
+  header {font-size:13px}
+  .brand {font-size:25px}
+  .foot {flex-direction:column}
+}
+@media(max-width:520px) {
+  .board {--label:61px}
+  .gpu {font-size:14px}
+  .flex {gap:8px}
+  .primary {min-width:89px;padding:8px 11px;font-size:14px}
+  .controls,time {font-size:14px}
+  .steps {margin:15px 0 6px}
+  .steps button {font-size:13px}
+  .caption {font-size:11px}
+  h1 {font-size:23px}
+  .block {font-size:16px;height:65px}
+  h1 {margin-top:18px}
+  .steps {gap:6px}
+  .steps button {font-size:clamp(11px,3.15vw,13px)}
+  .foot {gap:5px}
+  .gpu {font-family:Consolas,monospace}
+  .roster {padding:18px 13px}
+  .session {max-width:45vw}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="flex"><div class="brand">Slot<span>Lab</span></div>实测回放</div>
+  <div class="flex"><span class="note">双实例争抢</span>
+    <select class="session" aria-label="选择实测记录"><option>第 1 次实跑</option><option>第 2 次实跑</option></select>
+  </div>
+</header>
+<div aria-live="polite"><h1></h1><p id="story"></p></div>
+<svg style="position:absolute;width:0;height:0" aria-hidden="true">
+  <symbol id="chip" viewBox="0 0 36 26">
+    <g fill="none" stroke="#a3c8d6" stroke-width="1.6">
+      <rect x="2" y="3" width="32" height="17" rx="3"/>
+      <circle cx="11" cy="11.5" r="5"/><circle cx="25" cy="11.5" r="5"/>
+      <path d="M8 23h15m2 0h3"/>
+    </g>
+  </symbol>
+</svg>
+<div class="board">
+  <div class="roster">
+    <div class="caption"><span>2027.01.06　上海时间</span><span>预约 60 分钟 · 同一张卡</span></div>
+    <div class="axis"><span>10:00</span><span>10:30</span><span>11:00</span></div>
+    <div class="lane"><div class="gpu"><svg aria-hidden="true"><use href="#chip"/></svg>GPU 21</div>
+      <div class="band" id="slots"></div>
+    </div>
+    <div class="lane"><div class="gpu"><svg aria-hidden="true"><use href="#chip"/></svg>GPU 22</div>
+      <div class="band"><div class="block busy">已占用</div><div class="block free">空闲</div></div>
+    </div>
+  </div>
+  <div class="report" hidden>
+    <div class="caption">成功创建 P99　·　单位毫秒</div>
+    <div class="bar"><span>池日锁</span><div><i style="width:100%"></i></div><b>1,150.89</b></div>
+    <div class="bar"><span>卡日锁</span><div><i style="width:17.86%"></i></div><b>205.61</b></div>
+    <div class="bar"><span>卡日锁＋散列</span><div><i style="width:3.23%"></i></div><b>37.14</b></div>
+  </div>
+  <div class="output" aria-label="对应的实测输出"></div>
+</div>
+<div class="steps" aria-label="回放步骤"></div>
+<div class="controls">
+  <div class="flex"><button class="primary" id="play">播放 90 秒</button><button id="reset">重置</button></div>
+  <input type="range" min="0" max="90" value="0" aria-label="播放进度（秒）">
+  <div class="flex"><time>00:00</time><button id="prev">上一步</button><button id="next">下一步</button></div>
+</div>
+<div class="foot"><span>回放来自两次 SlotLabDemo 测试，按讲解节奏展示。使用模拟排班及测试时钟，未连接实时服务。</span>
+<a href="https://github.com/BeforeLanding/SlotLab/blob/e795804/reports/17e85f8/m3-lock-granularity-report.md" target="_blank" rel="noopener">查看锁实验</a></div>
+<noscript>请开启 JavaScript 后打开本地 HTML 文件。</noscript>
+</main>
+<script>
+const runs = [
+  [
+    "[1/5] 10:00-11:00   GPU 21 [free|busy]   GPU 22 [busy|free]   409 NO_CONTIGUOUS_CARD",
+    "[2/5] A + B   201 HELD #4 for member 101   409 for member 104",
+    "[3/5] Replay on peer   200 #4   unchanged expiry 2027-01-06T01:05:00Z",
+    "[4/5] Restart at +5 min   #4 EXPIRED   #5 holds both slots   stale task SKIPPED",
+    "[5/5] CONFIRMED #5   1 notification for member 104   Booking + Outbox CLEAN"
+  ],
+  [
+    "[1/5] 10:00-11:00   GPU 21 [free|busy]   GPU 22 [busy|free]   409 NO_CONTIGUOUS_CARD",
+    "[2/5] A + B   201 HELD #4 for member 104   409 for member 101",
+    "[3/5] Replay on peer   200 #4   unchanged expiry 2027-01-06T01:05:00Z",
+    "[4/5] Restart at +5 min   #4 EXPIRED   #5 holds both slots   stale task SKIPPED",
+    "[5/5] CONFIRMED #5   1 notification for member 101   Booking + Outbox CLEAN"
+  ]
+]
+const $ = selector => document.querySelector(selector)
+const stages = ['拼卡拒绝','并发争抢','同键重放','重启回收','确认通知','锁实验']
+const starts = [0,15,32,45,65,78]
+const steps = stages.map((item,index) => {
+  const b = document.createElement('button')
+  b.innerHTML = '<small>0' + (index+1) + '</small>' + item
+  b.onclick = () => seek(starts[index])
+  $('.steps').append(b)
+  return b
+})
+let second = 0, stage = -1, task = null, origin = 0
+function frame(s, force=false) {
+  second = Math.max(0,Math.min(90,s))
+  $('time').textContent = '0'+Math.floor(second/60)+':'+String(Math.floor(second%60)).padStart(2,'0')
+  $('input').value = Math.floor(second)
+  const index = starts.filter(start => start<=second).length-1
+  if (stage===index && !force) return
+  stage = index
+  const log = runs[$('select').selectedIndex]
+  const [a,b] = log[1].match(/member (\d+)/g).map(m=>m.slice(7))
+  const titles = [
+    '两段半小时，能约一小时吗？',
+    '两个人同时争抢，谁会拿到这张卡？',
+    '换一个实例重试，会多占五分钟吗？',
+    '重启后，旧任务会删掉新单吗？',
+    '同一张卡换了主人，通知会发给谁？',
+    '如果同一个池里有四张卡呢？'
+  ]
+  const stories = [
+    '21 号卡只有前半小时空闲，22 号卡只有后半小时。任务需要连续运行，服务返回 409。',
+    '取消 21 号卡后半小时的预约。成员 '+a+' 和 '+b+' 通过不同实例同时申请，只有 '+a+' 拿到预约。',
+    '一分钟后，成员 '+a+' 向另一实例重发原请求，仍拿到 4 号预约。到期时间保持在上海时间 09:05。',
+    '时钟走到到期边界。新实例释放旧单，成员 '+b+' 接手。旧回收任务再次执行时跳过，新单两格都在。',
+    '成员 '+b+' 确认了 5 号预约。本人查到一条通知，成员 '+a+' 查不到这条消息。预约与通知对账均通过。',
+    '独立的四卡实验中，按卡加锁并分散选卡缩短了排队。另一组混合负载中，长单接受率低了 3.59 个百分点。'
+  ]
+  $('h1').textContent = titles[index]
+  $('#story').textContent = stories[index]
+  $('.roster').hidden = index===5
+  $('.report').hidden = index!==5
+  $('#slots').innerHTML = index===0 ?
+    '<div class="block free">空闲</div><div class="block busy">已占用</div>' :
+    '<div class="block '+(index>=4?'ok':'held')+'">成员 '+(index<=2?a:b)+'　'+(index>=4?'已确认':'暂占中')+'</div>'
+  $('.output').textContent = log[index] || '90 RPS   2 × Spring Boot   4 张模拟卡   3 轮成功创建 P99 的中位数'
+  steps.forEach((e,i)=>e.setAttribute('aria-current',String(i===stage)))
+  $('#prev').disabled = stage===0
+  $('#next').disabled = stage===5
+}
+function pause(){
+  clearInterval(task)
+  task=null
+  $('#play').textContent=second===90?'重新播放':second===0?'播放 90 秒':'继续播放'
+}
+function seek(s){ frame(s);pause() }
+function tick(){
+  frame((performance.now()-origin)/1000)
+  if(second>=90)pause()
+}
+function play(){
+  if(task!==null){ pause();return }
+  if(second===90)frame(0)
+  origin=performance.now()-second*1000
+  task=setInterval(tick,100)
+  $('#play').textContent='暂停'
+}
+$('#play').onclick = play
+$('#reset').onclick = () => seek(0)
+$('#prev').onclick = () => seek(starts[Math.max(stage-1,0)])
+$('#next').onclick = () => seek(starts[Math.min(stage+1,5)])
+$('input').oninput = e => seek(Number(e.target.value))
+$('select').onchange = () => frame(second,true)
+document.addEventListener('keydown', e=>{
+  if(e.altKey||e.ctrlKey||e.metaKey||e.target.matches('input,select'))return
+  if(e.key==='ArrowRight')$('#next').click()
+  if(e.key==='ArrowLeft')$('#prev').click()
+  if(e.code==='Space'&&!e.target.matches('button')){ e.preventDefault();play() }
+})
+frame(0)
+</script>
+</body>
+</html>
