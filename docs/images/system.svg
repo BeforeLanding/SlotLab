@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="556" viewBox="0 0 1120 556" role="img" aria-labelledby="t d">
+<title id="t">SlotLab · 请求、状态和异步通知</title>
+<desc id="d">两个实例运行相同模块。预约及到期回收用 MySQL，日历可使用 Redis，Outbox 在本地或经 RabbitMQ 送达消费服务。通知列表直接读取 MySQL。</desc>
+<defs>
+  <marker id="tip" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse"><path d="M0 0L8 4L0 8Z" fill="#517283"/></marker>
+  <style>text{font:18px 'Segoe UI','Microsoft YaHei',sans-serif;fill:#15354b}.title{font-size:21px;font-weight:700}.soft{fill:#47657a;font-size:16px}.m{font:16px Consolas,monospace;letter-spacing:.4px;fill:#336476}.wire{stroke:#517283;stroke-width:2;fill:none;marker-end:url(#tip)}.node{fill:#fff;stroke:#bfd1dc;stroke-width:1.4}</style>
+</defs>
+<rect width="1120" height="556" fill="#f5f8fb" rx="18"/>
+<text class="m" x="34" y="40">01   /   HTTP</text>
+<text class="m" x="270" y="40">02   /   SPRING BOOT × 2</text>
+<text class="m" x="851" y="40">03   /   STORAGE</text>
+<rect x="236" y="61" width="502" height="446" rx="17" fill="#e4eef3"/>
+<rect x="31" y="87" width="161" height="212" rx="13" fill="#12364b"/>
+<g text-anchor="middle"><text x="111" y="128" style="fill:#fff" class="title">REST API</text>
+<text x="111" y="179" style="fill:#cde4ee">日历查询</text><text x="111" y="220" style="fill:#cde4ee">预约读写</text><text x="111" y="261" style="fill:#cde4ee">通知查询</text></g>
+<path class="wire" d="M192 172H216V118H264"/><path class="wire" d="M192 213H264"/><path class="wire" d="M192 254H216V308H264"/>
+<g class="node"><rect x="266" y="84" width="438" height="68" rx="11"/><rect x="266" y="179" width="438" height="68" rx="11"/><rect x="266" y="274" width="438" height="68" rx="11"/><rect x="266" y="382" width="175" height="97" rx="11"/><rect x="522" y="382" width="182" height="97" rx="11"/></g>
+<text x="286" y="112" class="title">CalendarService</text><text x="286" y="136" class="soft">同键读合并 · 有界回源</text>
+<text x="286" y="207" class="title">BookingService + ExpiryWorker</text><text x="286" y="231" class="soft">预约、释放、确认事件同库提交</text>
+<text x="286" y="302" class="title">NotificationMapper</text><text x="286" y="326" class="soft">按当前成员读取最近 N 条通知</text>
+<g text-anchor="middle"><text x="353" y="420" class="title">Outbox</text><text x="353" y="451" class="soft">租约领取与回写</text>
+<text x="613" y="420" class="title">Consumer</text><text x="613" y="451" class="soft">Inbox 与通知同写</text></g>
+<rect x="847" y="84" width="244" height="68" rx="11" fill="#faeace" stroke="#e3c081"/>
+<text x="868" y="113" class="title">Redis 7.4</text><text x="868" y="137" class="soft">可选 · 公共日历</text>
+<rect x="847" y="194" width="244" height="314" rx="13" fill="#0d595c"/>
+<g style="fill:white"><text x="870" y="235" class="title" style="fill:white">MySQL 8.4</text><text x="870" y="262" style="fill:#bcece2">预约以数据库为准</text>
+<path d="M870 284H1066" stroke="#56908f"/>
+<g style="font-family:Consolas"><text x="870" y="319" style="fill:white">reservation</text><text x="870" y="352" style="fill:white">slot_claim</text><text x="870" y="385" style="fill:white">outbox_event</text><text x="870" y="418" style="fill:white">inbox_processed</text><text x="870" y="451" style="fill:white">user_notification</text></g></g>
+<path class="wire" stroke-dasharray="5 4" d="M704 105H843"/><path class="wire" d="M704 137H750V207H843"/><text x="762" y="196" class="soft">回源</text>
+<path class="wire" stroke-dasharray="5 4" d="M704 189H724V166H810V137H843"/><text x="752" y="156" class="soft">DEL</text>
+<path class="wire" d="M704 232H843"/><path class="wire" d="M704 308H843"/><path class="wire" d="M704 434H843"/>
+<path class="wire" d="M353 382V362H843"/><path class="wire" d="M441 435H519"/><text x="464" y="425" class="soft">本地</text>
+<rect x="31" y="382" width="161" height="97" rx="12" fill="#faeace" stroke="#e3c081"/>
+<text x="111" y="420" class="title" text-anchor="middle">RabbitMQ</text><text x="111" y="451" text-anchor="middle" class="soft">可选 · 4.4.2</text>
+<path class="wire" stroke-dasharray="6 4" d="M266 435H195"/><path class="wire" stroke-dasharray="6 4" d="M111 479V496H613V482"/>
+<text x="32" y="538" class="soft">实线为默认路径，虚线为可选路径。两实例共享同一主库，分别暴露 Prometheus 指标。</text>
+</svg>
