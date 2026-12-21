@@ -20,6 +20,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.support.BeanDefinitionRegistry;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -185,19 +186,25 @@ class OutboxLeaseAndFencingIT extends MySqlIntegrationTestBase {
                 + "?useSSL=false&allowPublicKeyRetrieval=true"
                 + "&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&serverTimezone=UTC";
         try (ConfigurableApplicationContext misconfiguredApp = new SpringApplicationBuilder(SlotLabApplication.class)
+                .initializers(ctx -> ctx.addBeanFactoryPostProcessor(beanFactory -> {
+                    BeanDefinitionRegistry registry = (BeanDefinitionRegistry) beanFactory;
+                    for (String beanName : beanFactory.getBeanNamesForType(OutboxDispatcher.class, false, false)) {
+                        registry.removeBeanDefinition(beanName);
+                    }
+                }))
                 .run(
                         "--server.port=0",
                         "--spring.datasource.url=" + jdbcUrl,
                         "--spring.datasource.username=" + MYSQL.getUsername(),
                         "--spring.datasource.password=" + MYSQL.getPassword(),
-                        "--slotlab.outbox.transport=rabbitmq",
+                        "--slotlab.outbox.transport=local",
                         "--slotlab.outbox.scheduler-enabled=false",
                         "--slotlab.expiry.scheduler-enabled=false"
                 )) {
             OutboxRelayWorker workerWithoutDispatcher = misconfiguredApp.getBean(OutboxRelayWorker.class);
             assertThatThrownBy(workerWithoutDispatcher::runOneRound)
                     .isInstanceOf(IllegalStateException.class)
-                    .hasMessageContaining("No OutboxDispatcher configured for transport=rabbitmq");
+                    .hasMessageContaining("No OutboxDispatcher configured for transport=local");
         }
 
         OutboxEventRecord untouched = outboxMapper.findById(ev.id());

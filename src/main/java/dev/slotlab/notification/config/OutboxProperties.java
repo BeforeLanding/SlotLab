@@ -14,6 +14,7 @@ public class OutboxProperties {
     private int rabbitBatchSize = 5;
     private long leaseDurationMs = 30_000L;
     private String workerId = "outbox-" + UUID.randomUUID().toString().substring(0, 8);
+    private Rabbit rabbit = new Rabbit();
 
     public boolean isSchedulerEnabled() {
         return schedulerEnabled;
@@ -86,5 +87,106 @@ public class OutboxProperties {
             return Math.max(1, rabbitBatchSize);
         }
         return Math.max(1, batchSize);
+    }
+
+    public Rabbit getRabbit() {
+        return rabbit;
+    }
+
+    public void setRabbit(Rabbit rabbit) {
+        this.rabbit = rabbit == null ? new Rabbit() : rabbit;
+    }
+
+    public static class Rabbit {
+        private String exchange = "slotlab.events";
+        private String routingKey = "reservation.confirmed";
+        private String queue = "slotlab.notifications.q";
+        private String dlxExchange = "slotlab.dlx";
+        private String dlqRoutingKey = "reservation.confirmed.dlq";
+        private String dlqQueue = "slotlab.notifications.dlq";
+        private long confirmTimeoutMs = 3000L;
+        private int maxConsumeRetries = 3;
+        private long retryBackoffMs = 200L;
+        private boolean listenerEnabled = true;
+
+        public String getExchange() {
+            return exchange;
+        }
+
+        public void setExchange(String exchange) {
+            this.exchange = exchange;
+        }
+
+        public String getRoutingKey() {
+            return routingKey;
+        }
+
+        public void setRoutingKey(String routingKey) {
+            this.routingKey = routingKey;
+        }
+
+        public String getQueue() {
+            return queue;
+        }
+
+        public void setQueue(String queue) {
+            this.queue = queue;
+        }
+
+        public String getDlxExchange() {
+            return dlxExchange;
+        }
+
+        public void setDlxExchange(String dlxExchange) {
+            this.dlxExchange = dlxExchange;
+        }
+
+        public String getDlqRoutingKey() {
+            return dlqRoutingKey;
+        }
+
+        public void setDlqRoutingKey(String dlqRoutingKey) {
+            this.dlqRoutingKey = dlqRoutingKey;
+        }
+
+        public String getDlqQueue() {
+            return dlqQueue;
+        }
+
+        public void setDlqQueue(String dlqQueue) {
+            this.dlqQueue = dlqQueue;
+        }
+
+        public long getConfirmTimeoutMs() {
+            return confirmTimeoutMs;
+        }
+
+        public void setConfirmTimeoutMs(long confirmTimeoutMs) {
+            this.confirmTimeoutMs = confirmTimeoutMs;
+        }
+
+        public int getMaxConsumeRetries() {
+            return maxConsumeRetries;
+        }
+
+        public void setMaxConsumeRetries(int maxConsumeRetries) {
+            this.maxConsumeRetries = Math.max(0, maxConsumeRetries);
+        }
+
+        public long getRetryBackoffMs() {
+            return retryBackoffMs;
+        }
+
+        public void setRetryBackoffMs(long retryBackoffMs) {
+            this.retryBackoffMs = Math.max(0L, retryBackoffMs);
+        }
+
+        public boolean isListenerEnabled() {
+            return listenerEnabled;
+        }
+
+        public void setListenerEnabled(boolean listenerEnabled) {
+            this.listenerEnabled = listenerEnabled;
+        }
     }
 }
