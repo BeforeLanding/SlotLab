@@ -43,7 +43,8 @@ class OutboxSchemaAndConfirmAtomicityIT extends MySqlIntegrationTestBase {
     enum FaultMode {
         NONE,
         THROW_EXCEPTION,
-        RETURN_ZERO_ROWS
+        RETURN_ZERO_ROWS,
+        INSERT_THEN_THROW
     }
 
     @TestConfiguration
@@ -81,6 +82,11 @@ class OutboxSchemaAndConfirmAtomicityIT extends MySqlIntegrationTestBase {
             }
             if (current == FaultMode.RETURN_ZERO_ROWS) {
                 return 0;
+            }
+            if (current == FaultMode.INSERT_THEN_THROW) {
+                int inserted = super.writeReservationConfirmed(confirmed, confirmedAt);
+                assertThat(inserted).isEqualTo(1);
+                throw new RuntimeException("Injected failure after real outbox insert");
             }
             return super.writeReservationConfirmed(confirmed, confirmedAt);
         }
@@ -340,6 +346,17 @@ class OutboxSchemaAndConfirmAtomicityIT extends MySqlIntegrationTestBase {
         }
         assertHoldUnchangedAfterRollback(hold.id());
 
+        // Subcase 3: Real outbox INSERT succeeds (1 row) then throws -> proves outbox row participates in TX1 and rolls back
+        faultWriter.setMode(FaultMode.INSERT_THEN_THROW);
+        try {
+            assertThatThrownBy(() -> bookingService.confirm(101L, hold.id()))
+                    .isInstanceOf(RuntimeException.class)
+                    .hasMessageContaining("Injected failure after real outbox insert");
+        } finally {
+            faultWriter.reset();
+        }
+        assertHoldUnchangedAfterRollback(hold.id());
+
         // After fault clears, confirm succeeds cleanly and emits 1 outbox event
         clock.advance(Duration.ofSeconds(10));
         Instant expectedConfirmedAt = clock.now();
@@ -359,6 +376,8 @@ class OutboxSchemaAndConfirmAtomicityIT extends MySqlIntegrationTestBase {
         assertThat(reloaded.confirmedAt()).isNull();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM expiry_failure WHERE reservation_id = ?", Integer.class, reservationId))
                 .isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM slot_claim WHERE reservation_id = ?", Integer.class, reservationId))
+                .isEqualTo(2);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM outbox_event WHERE reservation_id = ?", Integer.class, reservationId))
                 .isZero();
     }

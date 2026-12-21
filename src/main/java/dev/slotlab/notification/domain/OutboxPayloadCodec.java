@@ -1,22 +1,31 @@
 package dev.slotlab.notification.domain;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
+import dev.slotlab.booking.domain.SlotLabDomainException;
+import dev.slotlab.booking.domain.SlotWindow;
 import org.springframework.stereotype.Component;
 
 @Component
 public class OutboxPayloadCodec {
 
     private final ObjectMapper objectMapper;
+    private final ObjectReader payloadReader;
 
     public OutboxPayloadCodec(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
+        this.payloadReader = objectMapper.readerFor(OutboxPayload.class)
+                .with(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
+                .with(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES);
     }
 
     public String encode(OutboxPayload payload) {
         if (payload == null) {
             throw new IllegalArgumentException("OutboxPayload must not be null");
         }
+        validatePayloadFields(payload);
         try {
             return objectMapper.writeValueAsString(payload);
         } catch (JsonProcessingException ex) {
@@ -28,19 +37,57 @@ public class OutboxPayloadCodec {
         if (json == null || json.isBlank()) {
             throw new IllegalArgumentException("Outbox payload JSON must not be blank");
         }
+        OutboxPayload decoded;
         try {
-            OutboxPayload decoded = objectMapper.readValue(json, OutboxPayload.class);
-            if (decoded == null
-                    || decoded.eventId() == null || decoded.eventId().isBlank()
-                    || decoded.eventType() == null
-                    || decoded.serviceDay() == null
-                    || decoded.startAt() == null
-                    || decoded.confirmedAt() == null) {
-                throw new IllegalArgumentException("Decoded OutboxPayload is missing required fields");
-            }
-            return decoded;
+            decoded = payloadReader.readValue(json);
         } catch (JsonProcessingException ex) {
             throw new IllegalArgumentException("Failed to deserialize OutboxPayload JSON", ex);
+        }
+        validatePayloadFields(decoded);
+        return decoded;
+    }
+
+    public OutboxPayload decodeAndValidate(
+            String json,
+            String expectedEventId,
+            OutboxEventType expectedEventType,
+            long expectedReservationId
+    ) {
+        OutboxPayload decoded = decode(json);
+        if (!decoded.eventId().equals(expectedEventId)) {
+            throw new IllegalArgumentException(
+                    "Outbox payload eventId mismatch: expected " + expectedEventId + " got " + decoded.eventId());
+        }
+        if (decoded.eventType() != expectedEventType) {
+            throw new IllegalArgumentException(
+                    "Outbox payload eventType mismatch: expected " + expectedEventType + " got " + decoded.eventType());
+        }
+        if (decoded.reservationId() != expectedReservationId) {
+            throw new IllegalArgumentException(
+                    "Outbox payload reservationId mismatch: expected " + expectedReservationId + " got " + decoded.reservationId());
+        }
+        return decoded;
+    }
+
+    private static void validatePayloadFields(OutboxPayload payload) {
+        if (payload == null
+                || payload.eventId() == null || payload.eventId().isBlank()
+                || payload.eventType() == null
+                || payload.serviceDay() == null
+                || payload.startAt() == null
+                || payload.confirmedAt() == null) {
+            throw new IllegalArgumentException("OutboxPayload is missing required fields");
+        }
+        if (payload.reservationId() <= 0
+                || payload.userId() <= 0
+                || payload.poolId() <= 0
+                || payload.cardId() <= 0) {
+            throw new IllegalArgumentException("OutboxPayload IDs must be strictly positive");
+        }
+        try {
+            new SlotWindow(payload.serviceDay(), payload.startSlot(), payload.nSlots(), payload.startAt());
+        } catch (SlotLabDomainException ex) {
+            throw new IllegalArgumentException("OutboxPayload contains invalid slot window: " + ex.getMessage(), ex);
         }
     }
 }
