@@ -28,7 +28,15 @@ public class OutboxProperties {
     }
 
     public void setTransport(String transport) {
-        this.transport = transport;
+        if (transport == null || transport.isBlank()) {
+            throw new IllegalArgumentException("slotlab.outbox.transport must not be blank");
+        }
+        String normalized = transport.trim().toLowerCase();
+        if (!"local".equals(normalized) && !"rabbitmq".equals(normalized)) {
+            throw new IllegalArgumentException(
+                    "Unsupported slotlab.outbox.transport='" + transport + "' (supported: local, rabbitmq)");
+        }
+        this.transport = normalized;
     }
 
     public long getPollIntervalMs() {

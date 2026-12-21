@@ -3,6 +3,7 @@ package dev.slotlab.notification.service;
 import dev.slotlab.common.time.TimeProvider;
 import dev.slotlab.notification.config.OutboxProperties;
 import dev.slotlab.notification.domain.OutboxEventRecord;
+import dev.slotlab.notification.domain.OutboxEventType;
 import dev.slotlab.notification.domain.OutboxPayload;
 import dev.slotlab.notification.domain.OutboxPayloadCodec;
 import dev.slotlab.notification.domain.OutboxStatus;
@@ -73,7 +74,7 @@ public class OutboxRelayWorker {
         this(
                 outboxMapper,
                 payloadCodec,
-                dispatcherProvider.getIfAvailable(() -> OutboxDispatcher.NOOP),
+                dispatcherProvider.getIfAvailable(),
                 timeProvider,
                 properties,
                 transactionManager,
@@ -92,7 +93,7 @@ public class OutboxRelayWorker {
     ) {
         this.outboxMapper = outboxMapper;
         this.payloadCodec = payloadCodec;
-        this.defaultDispatcher = defaultDispatcher == null ? OutboxDispatcher.NOOP : defaultDispatcher;
+        this.defaultDispatcher = defaultDispatcher;
         this.timeProvider = timeProvider;
         this.properties = properties;
         this.meterRegistry = meterRegistry;
@@ -129,7 +130,11 @@ public class OutboxRelayWorker {
     }
 
     public OutboxRoundResult runOneRound(OutboxDispatcher dispatcherOverride, OutboxRelayObserver observer) {
-        OutboxDispatcher activeDispatcher = dispatcherOverride == null ? defaultDispatcher : dispatcherOverride;
+        OutboxDispatcher activeDispatcher = dispatcherOverride != null ? dispatcherOverride : defaultDispatcher;
+        if (activeDispatcher == null) {
+            throw new IllegalStateException(
+                    "No OutboxDispatcher configured for transport=" + properties.getTransport());
+        }
         OutboxRelayObserver activeObserver = observer == null ? OutboxRelayObserver.NOOP : observer;
 
         if (!running.compareAndSet(false, true)) {
@@ -172,13 +177,14 @@ public class OutboxRelayWorker {
                 // Hook outside dispatch try/catch so simulated crashes bypass markFailed and leave CLAIMED
                 activeObserver.afterClaimBeforeDispatch(item);
 
-                // Decode + metadata verification + dispatch (strictly outside TX2/TX3)
+                // Parse eventType + decode + metadata verification + dispatch (strictly outside TX2/TX3)
                 RuntimeException dispatchError = null;
                 try {
+                    OutboxEventType parsedType = OutboxEventType.parse(item.event().eventType());
                     OutboxPayload payload = payloadCodec.decodeAndValidate(
                             item.event().payloadJson(),
                             item.event().eventId(),
-                            item.event().eventType(),
+                            parsedType,
                             item.event().reservationId()
                     );
                     activeDispatcher.dispatch(item, payload);
@@ -200,8 +206,8 @@ public class OutboxRelayWorker {
                     } catch (RuntimeException writebackEx) {
                         // NEVER misclassify markSent DB error as delivery failure (do NOT call markFailed)
                         writebackErrors++;
-                        log.warn("outbox.writeback.mark_sent failed id={} eventId={} reason={}",
-                                item.event().id(), item.event().eventId(), summarizeError(writebackEx));
+                        log.warn("outbox.writeback.mark_sent failed id={} eventId={} code={}",
+                                item.event().id(), item.event().eventId(), classifyWritebackError(writebackEx));
                     }
                 } else {
                     try {
@@ -220,8 +226,8 @@ public class OutboxRelayWorker {
                         }
                     } catch (RuntimeException writebackEx) {
                         writebackErrors++;
-                        log.warn("outbox.writeback.mark_failed failed id={} eventId={} reason={}",
-                                item.event().id(), item.event().eventId(), summarizeError(writebackEx));
+                        log.warn("outbox.writeback.mark_failed failed id={} eventId={} code={}",
+                                item.event().id(), item.event().eventId(), classifyWritebackError(writebackEx));
                     }
                 }
             }
@@ -463,17 +469,37 @@ public class OutboxRelayWorker {
                 .register(registry);
     }
 
-    private static String summarizeError(Throwable cause) {
+    static String summarizeError(Throwable cause) {
+        if (cause == null) {
+            return "DISPATCH_FAILED:UnknownError";
+        }
+        if (cause instanceof OutboxEventType.UnknownOutboxEventTypeException) {
+            return "UNKNOWN_EVENT_TYPE";
+        }
+        if (cause instanceof OutboxPayloadCodec.InvalidOutboxPayloadException) {
+            return "INVALID_PAYLOAD:" + safeClassName(cause);
+        }
+        return "DISPATCH_FAILED:" + safeClassName(cause);
+    }
+
+    private static String classifyWritebackError(Throwable cause) {
+        return "WRITEBACK_FAILED:" + safeClassName(cause);
+    }
+
+    private static String safeClassName(Throwable cause) {
         if (cause == null) {
             return "UnknownError";
         }
-        String name = cause.getClass().getSimpleName();
-        String msg = cause.getMessage();
-        String combined = (msg == null || msg.isBlank()) ? name : name + ": " + msg;
-        if (combined.length() <= MAX_LAST_ERROR_LENGTH) {
-            return combined;
+        String raw = cause.getClass().getSimpleName();
+        if (raw == null || raw.isBlank()) {
+            raw = cause.getClass().getName();
         }
-        return combined.substring(0, MAX_LAST_ERROR_LENGTH);
+        String sanitized = raw.replaceAll("[^A-Za-z0-9_.$]", "");
+        if (sanitized.isBlank()) {
+            return "RuntimeException";
+        }
+        int maxLen = MAX_LAST_ERROR_LENGTH - 32;
+        return sanitized.length() <= maxLen ? sanitized : sanitized.substring(0, maxLen);
     }
 
     public enum WritebackOutcome {

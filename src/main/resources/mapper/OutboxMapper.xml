@@ -9,7 +9,7 @@
             <idArg column="id" javaType="_long"/>
             <arg column="event_id" javaType="java.lang.String"/>
             <arg column="reservation_id" javaType="_long"/>
-            <arg column="event_type" javaType="dev.slotlab.notification.domain.OutboxEventType"/>
+            <arg column="event_type" javaType="java.lang.String"/>
             <arg column="payload_json" javaType="java.lang.String"/>
             <arg column="status" javaType="dev.slotlab.notification.domain.OutboxStatus"/>
             <arg column="attempts" javaType="_int"/>

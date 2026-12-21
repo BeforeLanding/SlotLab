@@ -48,6 +48,45 @@ class OutboxBackoffAndStateUnitTest {
         assertThat(props.effectiveBatchSize()).isEqualTo(20);
         props.setTransport("rabbitmq");
         assertThat(props.effectiveBatchSize()).isEqualTo(5);
+        assertThatThrownBy(() -> props.setTransport("kafka"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Unsupported slotlab.outbox.transport");
+    }
+
+    @Test
+    void rejectsRunOneRoundWhenNoDispatcherConfiguredAndNeverClaimsAnyRow() {
+        MutableTimeProvider clock = new MutableTimeProvider();
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        StubOutboxMapper mapper = new StubOutboxMapper();
+        mapper.pendingToLock = List.of(samplePendingRecord(1L, "ev-no-disp", 10L, clock.now()));
+
+        OutboxRelayWorker workerWithoutDispatcher = new OutboxRelayWorker(
+                mapper, codec, (OutboxDispatcher) null,
+                clock, new OutboxProperties(), new NoopTransactionManager(), registry
+        );
+
+        assertThatThrownBy(workerWithoutDispatcher::runOneRound)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("No OutboxDispatcher configured");
+        assertThat(mapper.lockPendingCalls).isZero();
+        assertThat(mapper.markSentCalls).isZero();
+    }
+
+    @Test
+    void summarizesErrorsWithControlledCodesAndRedactsSensitiveTokenMessages() {
+        RuntimeException sensitive = new RuntimeException(
+                "Downstream auth error: Authorization: Bearer super-secret-token-999\r\nsecond-line"
+        );
+        String summary = OutboxRelayWorker.summarizeError(sensitive);
+        assertThat(summary).isEqualTo("DISPATCH_FAILED:RuntimeException");
+        assertThat(summary).doesNotContain("Bearer").doesNotContain("super-secret-token").doesNotContain("\n").doesNotContain("\r");
+
+        assertThat(OutboxRelayWorker.summarizeError(
+                new OutboxEventType.UnknownOutboxEventTypeException("FUTURE_TYPE")))
+                .isEqualTo("UNKNOWN_EVENT_TYPE");
+        assertThat(OutboxRelayWorker.summarizeError(
+                new OutboxPayloadCodec.InvalidOutboxPayloadException("bad field Bearer secret")))
+                .isEqualTo("INVALID_PAYLOAD:InvalidOutboxPayloadException");
     }
 
     @Test
@@ -139,7 +178,7 @@ class OutboxBackoffAndStateUnitTest {
         StubOutboxMapper mapper = new StubOutboxMapper();
 
         OutboxEventRecord corrupt = new OutboxEventRecord(
-                1L, "ev-corrupt", 10L, OutboxEventType.RESERVATION_CONFIRMED,
+                1L, "ev-corrupt", 10L, "RESERVATION_CONFIRMED",
                 "{\"eventId\":\"ev-corrupt\",\"reservationId\":999}",
                 OutboxStatus.PENDING, 0, 0, clock.now(), null, null, null, null, clock.now(), clock.now(), null
         );
@@ -179,7 +218,7 @@ class OutboxBackoffAndStateUnitTest {
         OutboxRelayWorker worker = new OutboxRelayWorker(
                 mapper,
                 codec,
-                OutboxDispatcher.NOOP,
+                (c, p) -> { },
                 () -> {
                     if (failClock.get()) {
                         throw new RuntimeException("DB clock unavailable");
@@ -219,7 +258,7 @@ class OutboxBackoffAndStateUnitTest {
                 id,
                 eventId,
                 reservationId,
-                OutboxEventType.RESERVATION_CONFIRMED,
+                OutboxEventType.RESERVATION_CONFIRMED.name(),
                 codec.encode(payload),
                 OutboxStatus.PENDING,
                 0,
@@ -246,6 +285,7 @@ class OutboxBackoffAndStateUnitTest {
         boolean throwOnMarkSent = false;
         int markSentReturn = 1;
         int markFailedReturn = 1;
+        int lockPendingCalls = 0;
         int markSentCalls = 0;
         int markFailedCalls = 0;
         int markDeadCalls = 0;
@@ -256,6 +296,7 @@ class OutboxBackoffAndStateUnitTest {
             throwOnMarkSent = false;
             markSentReturn = 1;
             markFailedReturn = 1;
+            lockPendingCalls = 0;
             markSentCalls = 0;
             markFailedCalls = 0;
             markDeadCalls = 0;
@@ -283,6 +324,7 @@ class OutboxBackoffAndStateUnitTest {
 
         @Override
         public List<OutboxEventRecord> lockDuePendingForUpdateSkipLocked(Instant now, int limit) {
+            lockPendingCalls++;
             return pendingToLock;
         }
 

@@ -6,7 +6,7 @@ public record OutboxEventRecord(
         long id,
         String eventId,
         long reservationId,
-        OutboxEventType eventType,
+        String eventType,
         String payloadJson,
         OutboxStatus status,
         int attempts,

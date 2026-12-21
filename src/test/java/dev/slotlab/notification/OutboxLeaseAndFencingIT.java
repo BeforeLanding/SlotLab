@@ -175,12 +175,27 @@ class OutboxLeaseAndFencingIT extends MySqlIntegrationTestBase {
     }
 
     @Test
+    void rejectsRunOneRoundWhenNoDispatcherBeanConfiguredAndLeavesOutboxPending() {
+        OutboxEventRecord ev = seedConfirmedOutboxEvents(1).get(0);
+
+        assertThatThrownBy(() -> relayWorker.runOneRound())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("No OutboxDispatcher configured");
+
+        OutboxEventRecord untouched = outboxMapper.findById(ev.id());
+        assertThat(untouched.status()).isEqualTo(OutboxStatus.PENDING);
+        assertThat(untouched.attempts()).isZero();
+        assertThat(untouched.reclaimCount()).isZero();
+        assertThat(untouched.leaseToken()).isNull();
+    }
+
+    @Test
     void t15cTakesOverExpiredLeaseAfterSimulatedCrashBypassingMarkFailed() {
         OutboxEventRecord ev = seedConfirmedOutboxEvents(1).get(0);
 
         // Worker A claims event then simulates process crash inside afterClaimBeforeDispatch (bypasses markFailed!)
         assertThatThrownBy(() -> relayWorker.runOneRound(
-                OutboxDispatcher.NOOP,
+                (c, p) -> { },
                 new OutboxRelayObserver() {
                     @Override
                     public void afterClaimBeforeDispatch(ClaimedOutboxEvent event) {
@@ -201,7 +216,7 @@ class OutboxLeaseAndFencingIT extends MySqlIntegrationTestBase {
 
         // 1ms before lease_until -> Worker B must NOT reclaim active lease
         clock.set(leaseUntilA.minusMillis(1));
-        OutboxRelayWorker.OutboxRoundResult beforeExpiry = relayWorker.runOneRound();
+        OutboxRelayWorker.OutboxRoundResult beforeExpiry = relayWorker.runOneRound((c, p) -> { }, OutboxRelayObserver.NOOP);
         assertThat(beforeExpiry.claimed()).isZero();
         assertThat(outboxMapper.findById(ev.id()).leaseToken()).isEqualTo(tokenA);
 
@@ -300,32 +315,38 @@ class OutboxLeaseAndFencingIT extends MySqlIntegrationTestBase {
     }
 
     @Test
-    void t15fBackoffsQuarantinesPoisonAndCorruptPayloadWithoutBlockingHealthyEventsAndReplaysDeadEvent() {
-        List<OutboxEventRecord> events = seedConfirmedOutboxEvents(4);
+    void t15fBackoffsQuarantinesPoisonUnknownTypeAndCorruptPayloadWithoutBlockingHealthyEventsAndRedactsSecrets() {
+        List<OutboxEventRecord> events = seedConfirmedOutboxEvents(5);
         long poisonId = events.get(0).id();
         long corruptId = events.get(1).id();
-        long healthy1Id = events.get(2).id();
-        long healthy2Id = events.get(3).id();
+        long unknownTypeId = events.get(2).id();
+        long healthy1Id = events.get(3).id();
+        long healthy2Id = events.get(4).id();
 
-        // Corrupt reservationId inside payload_json of event #2 to verify per-event decode failure enters backoff without blocking healthy siblings
+        // Corrupt reservationId inside payload_json of event #2 to verify per-event decode failure enters backoff
         jdbc.update(
                 "UPDATE outbox_event SET payload_json = JSON_SET(payload_json, '$.reservationId', 999999) WHERE id = ?",
                 corruptId
+        );
+        // Set event #3 to an unknown future event_type -> must NOT break TX2 or block healthy siblings
+        jdbc.update(
+                "UPDATE outbox_event SET event_type = 'FUTURE_TYPE' WHERE id = ?",
+                unknownTypeId
         );
 
         AtomicBoolean failPoison = new AtomicBoolean(true);
         OutboxDispatcher dispatcher = (claimed, payload) -> {
             if (claimed.event().id() == poisonId && failPoison.get()) {
-                throw new RuntimeException("Simulated downstream 503 for poison event");
+                throw new RuntimeException("Downstream 503 with Authorization: Bearer secret-token-98765\nline2");
             }
         };
 
-        // Round 1: healthy1 & healthy2 succeed immediately; poison & corrupt fail #1 -> PENDING with +5s backoff
+        // Round 1: healthy1 & healthy2 succeed immediately; poison, corrupt, and unknownType fail #1 -> PENDING with +5s backoff
         Instant t1 = clock.now();
         OutboxRelayWorker.OutboxRoundResult r1 = relayWorker.runOneRound(dispatcher, OutboxRelayObserver.NOOP);
-        assertThat(r1.claimed()).isEqualTo(4);
+        assertThat(r1.claimed()).isEqualTo(5);
         assertThat(r1.sent()).isEqualTo(2);
-        assertThat(r1.retried()).isEqualTo(2);
+        assertThat(r1.retried()).isEqualTo(3);
         assertThat(r1.dead()).isZero();
         assertThat(outboxMapper.findById(healthy1Id).status()).isEqualTo(OutboxStatus.SENT);
         assertThat(outboxMapper.findById(healthy2Id).status()).isEqualTo(OutboxStatus.SENT);
@@ -335,11 +356,19 @@ class OutboxLeaseAndFencingIT extends MySqlIntegrationTestBase {
         assertThat(poisonAfter1.attempts()).isEqualTo(1);
         assertThat(poisonAfter1.nextAttemptAt()).isEqualTo(t1.plusSeconds(5));
         assertThat(poisonAfter1.leaseToken()).isNull();
+        // Verify controlled error code & zero leakage of Bearer token or newline
+        assertThat(poisonAfter1.lastError()).isEqualTo("DISPATCH_FAILED:RuntimeException");
+        assertThat(poisonAfter1.lastError()).doesNotContain("Bearer").doesNotContain("secret-token").doesNotContain("\n");
 
         OutboxEventRecord corruptAfter1 = outboxMapper.findById(corruptId);
         assertThat(corruptAfter1.status()).isEqualTo(OutboxStatus.PENDING);
         assertThat(corruptAfter1.attempts()).isEqualTo(1);
-        assertThat(corruptAfter1.lastError()).contains("reservationId mismatch");
+        assertThat(corruptAfter1.lastError()).isEqualTo("INVALID_PAYLOAD:InvalidOutboxPayloadException");
+
+        OutboxEventRecord unknownAfter1 = outboxMapper.findById(unknownTypeId);
+        assertThat(unknownAfter1.status()).isEqualTo(OutboxStatus.PENDING);
+        assertThat(unknownAfter1.attempts()).isEqualTo(1);
+        assertThat(unknownAfter1.lastError()).isEqualTo("UNKNOWN_EVENT_TYPE");
 
         // Before 5s backoff expires -> 0 claimed
         clock.advance(Duration.ofSeconds(4));
@@ -349,7 +378,7 @@ class OutboxLeaseAndFencingIT extends MySqlIntegrationTestBase {
         clock.advance(Duration.ofSeconds(1));
         Instant t2 = clock.now();
         OutboxRelayWorker.OutboxRoundResult r2 = relayWorker.runOneRound(dispatcher, OutboxRelayObserver.NOOP);
-        assertThat(r2.retried()).isEqualTo(2);
+        assertThat(r2.retried()).isEqualTo(3);
         assertThat(outboxMapper.findById(poisonId).attempts()).isEqualTo(2);
         assertThat(outboxMapper.findById(poisonId).nextAttemptAt()).isEqualTo(t2.plusSeconds(30));
 
@@ -358,21 +387,21 @@ class OutboxLeaseAndFencingIT extends MySqlIntegrationTestBase {
         assertThat(relayWorker.runOneRound(dispatcher, OutboxRelayObserver.NOOP).claimed()).isZero();
         clock.advance(Duration.ofSeconds(1));
         Instant t3 = clock.now();
-        assertThat(relayWorker.runOneRound(dispatcher, OutboxRelayObserver.NOOP).retried()).isEqualTo(2);
+        assertThat(relayWorker.runOneRound(dispatcher, OutboxRelayObserver.NOOP).retried()).isEqualTo(3);
         assertThat(outboxMapper.findById(poisonId).attempts()).isEqualTo(3);
         assertThat(outboxMapper.findById(poisonId).nextAttemptAt()).isEqualTo(t3.plusSeconds(120));
 
         // Attempt #4 at +120s -> nextAttemptAt = +600s
         clock.advance(Duration.ofSeconds(120));
         Instant t4 = clock.now();
-        assertThat(relayWorker.runOneRound(dispatcher, OutboxRelayObserver.NOOP).retried()).isEqualTo(2);
+        assertThat(relayWorker.runOneRound(dispatcher, OutboxRelayObserver.NOOP).retried()).isEqualTo(3);
         assertThat(outboxMapper.findById(poisonId).attempts()).isEqualTo(4);
         assertThat(outboxMapper.findById(poisonId).nextAttemptAt()).isEqualTo(t4.plusSeconds(600));
 
-        // Attempt #5 at +600s -> DEAD quarantine (next_attempt_at=NULL, lease_token=NULL)
+        // Attempt #5 at +600s -> DEAD quarantine (poison, corrupt, AND unknownType all reach DEAD)
         clock.advance(Duration.ofSeconds(600));
         OutboxRelayWorker.OutboxRoundResult r5 = relayWorker.runOneRound(dispatcher, OutboxRelayObserver.NOOP);
-        assertThat(r5.dead()).isEqualTo(2);
+        assertThat(r5.dead()).isEqualTo(3);
         assertThat(r5.retried()).isZero();
 
         OutboxEventRecord deadPoison = outboxMapper.findById(poisonId);
@@ -381,6 +410,11 @@ class OutboxLeaseAndFencingIT extends MySqlIntegrationTestBase {
         assertThat(deadPoison.nextAttemptAt()).isNull();
         assertThat(deadPoison.leaseToken()).isNull();
         assertThat(deadPoison.sentAt()).isNull();
+
+        OutboxEventRecord deadUnknown = outboxMapper.findById(unknownTypeId);
+        assertThat(deadUnknown.status()).isEqualTo(OutboxStatus.DEAD);
+        assertThat(deadUnknown.attempts()).isEqualTo(5);
+        assertThat(deadUnknown.lastError()).isEqualTo("UNKNOWN_EVENT_TYPE");
 
         // Further automatic rounds skip DEAD events
         clock.advance(Duration.ofMinutes(10));
